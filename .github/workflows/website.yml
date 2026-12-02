@@ -53,8 +53,10 @@ jobs:
 
       # TikZ chunks run tectonic, which fetches TeX files on demand from a
       # server that rate-limits CI (HTTP 429). Keep its download cache; the
-      # per-commit key saves files newly fetched by each build.
-      - uses: actions/cache@v4
+      # per-commit key saves files newly fetched by each build. Restore and
+      # save are separate so a build that dies on a 429 still keeps what it
+      # fetched: actions/cache only saves after a successful job.
+      - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/Tectonic
           key: website-tectonic-${{ github.sha }}
@@ -79,6 +81,12 @@ jobs:
             cargo build --locked --manifest-path calepin/Cargo.toml
             make website
           BUILD
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.cache/Tectonic
+          key: website-tectonic-${{ github.sha }}
 
       - name: Prepare artifact
         run: |
