@@ -55,7 +55,16 @@ pub const DOT: Tool = Tool {
 
 pub const TECTONIC: Tool = Tool {
     cmd: "tectonic",
-    install_hint: "install from https://tectonic-typesetting.github.io/",
+    install_hint: concat!(
+        "install from https://tectonic-typesetting.github.io/, ",
+        "or install TeX Live or MacTeX so `pdflatex` is on PATH"
+    ),
+};
+
+/// Fallback TeX engine for TikZ when Tectonic is not installed.
+pub const PDFLATEX: Tool = Tool {
+    cmd: "pdflatex",
+    install_hint: "install TeX Live or MacTeX from https://tug.org/texlive/",
 };
 
 pub const DVISVGM: Tool = Tool {

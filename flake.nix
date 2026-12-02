@@ -71,6 +71,19 @@
           ];
         };
 
+        # TikZ chunks fall back to pdflatex when tectonic is absent. The website
+        # build uses this local TeX Live rather than tectonic, whose on-demand
+        # download server rate-limits CI (HTTP 429).
+        texForWebsite = pkgs.texlive.combine {
+          inherit (pkgs.texlive)
+            scheme-basic
+            amsmath
+            pgf
+            standalone
+            xkeyval
+            ;
+        };
+
         websiteTools = with pkgs; [
           cargo
           clippy
@@ -82,7 +95,7 @@
           rust-analyzer
           rustc
           rustfmt
-          tectonic
+          texForWebsite
           texlivePackages.dvisvgm
           typst
           uv

@@ -215,6 +215,13 @@ pub fn build_report(
             "render TikZ diagrams",
         ),
         tool_check(
+            "pdflatex",
+            Path::new(tools::PDFLATEX.cmd),
+            Some(&tools::PDFLATEX),
+            false,
+            "render TikZ diagrams when tectonic is not installed",
+        ),
+        tool_check(
             "dvisvgm",
             &config.executables.dvisvgm,
             Some(&tools::DVISVGM),

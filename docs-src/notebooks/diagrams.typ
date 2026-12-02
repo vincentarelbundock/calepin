@@ -56,6 +56,8 @@ digraph {
 
 TikZ is a LaTeX package for creating vector graphics; learn more at #link("https://tikz.dev/")[tikz.dev].
 
+TikZ chunks are compiled with #link("https://tectonic-typesetting.github.io/")[Tectonic] when it is installed, and otherwise with the `pdflatex` of a local TeX distribution such as TeX Live or MacTeX. The PDF is then converted to SVG with `dvisvgm`, or `pdf2svg` as a fallback. Tectonic downloads TeX packages on first use; if its server refuses with an HTTP 429 error, uninstall Tectonic or point `[executables] tectonic` at a missing path so that `pdflatex` is used.
+
 #calepin.chunk(
   label: "fig-tikz",
   fig-caption: [TikZ path],
