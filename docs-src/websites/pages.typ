@@ -119,11 +119,22 @@ Use `calepin.pages()` to get structured information about every built page, incl
 - `translations`: matching pages in other languages, or an empty dictionary
 - `pdf`: PDF path, or `none` when the page has no PDF output
 - `excerpt`: short page description, or `none` (see below)
-- `meta`: the page's `<website-metadata>` dictionary, or an empty dictionary
+- `meta`: the page's `<website-metadata>` dictionary, or an empty dictionary (content-valued prose keys such as `title` arrive as plain text; see below)
 
 `excerpt` saves you from writing a blurb for every page. _Calepin_ uses the page's `summary` metadata key if it has one, then `description`, and otherwise derives one from the page itself: the first paragraph of prose, with markup, code chunks, headings, and comments removed, truncated on a word boundary. Web feeds use the same value for their entry summaries.
 
 Only `meta` comes from the page's `#metadata` value. _Calepin_ interprets a few optional metadata keys: `title`, `pdf`, `translation_key`, `slug`, `url`, `image`, and `redirect-from`. All other keys are left untouched for your own Typst code.
+
+`title`, `description`, `summary`, `author`, and each entry of `authors` may be strings or content: content such as `[Using *the* template]` is reduced to its plain text (here, "Using the template"), dropping math and other non-text elements. When a page has no `title` in its metadata, _Calepin_ falls back to a `#set document(title: ...)` written in the page's own source. A title set inside an imported template is not seen by that fallback, so a shared template should also put the title in `<website-metadata>`:
+
+```typ
+#let page-template(name: [], body) = {
+  set document(title: name)
+  [#metadata((title: name)) <website-metadata>]
+  title()
+  body
+}
+```
 
 `image` sets this page's social-card picture and `redirect-from` lists old routes that should redirect here; both are described under #link("configuration.html")[website configuration].
 

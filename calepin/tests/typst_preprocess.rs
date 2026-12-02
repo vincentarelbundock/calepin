@@ -153,6 +153,63 @@ plot(1:3)
     }
 }
 
+#[test]
+fn website_title_from_imported_template_content_reaches_navigation() {
+    if !has_command("typst") {
+        return;
+    }
+
+    let dir = typst_accessible_tempdir();
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(site.join(".pages")).unwrap();
+    std::fs::write(site.join("calepin.toml"), "title = \"Templates\"\n").unwrap();
+    std::fs::write(
+        site.join(".pages/usecase.typ"),
+        r##"#let usecase(name: [Placeholder], body) = {
+  context [
+    #set document(title: name)
+    #metadata((title: name)) <website-metadata>
+    #title()
+    #body
+  ]
+}
+"##,
+    )
+    .unwrap();
+    std::fs::write(
+        site.join("using.typ"),
+        r##"#import "/.pages/usecase.typ": usecase
+#show: usecase.with(name: [Using *the* template])
+
+Body text.
+"##,
+    )
+    .unwrap();
+    std::fs::write(site.join("index.typ"), "Home page.\n").unwrap();
+
+    let build = Command::new(calepin_bin())
+        .args(["compile", "site", "out", "--quiet"])
+        .current_dir(dir.path())
+        .output()
+        .expect("failed to build website");
+    assert!(
+        build.status.success(),
+        "website build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let page = std::fs::read_to_string(dir.path().join("out/using.html")).unwrap();
+    assert!(
+        page.contains("<title>Using the template</title>"),
+        "page title should come from the template's content title:\n{page}"
+    );
+    let home = std::fs::read_to_string(dir.path().join("out/index.html")).unwrap();
+    assert!(
+        home.contains("Using the template"),
+        "navigation should list the template's content title:\n{home}"
+    );
+}
+
 fn typst_accessible_tempdir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("calepin-typst-test-")
