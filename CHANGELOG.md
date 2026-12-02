@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.64
+
+- Fix website page titles set through a shared template. A title passed as content, such as `title: [My page]` in `<website-metadata>`, now shows in navigation, page titles, and feeds instead of the file name. Thanks to [@tpoisot](https://github.com/tpoisot) ([#135](https://github.com/vincentarelbundock/calepin/issues/135)).
+- Restore macOS builds of the VS Code extension, which GitHub's retired macOS 14 runners had cancelled.
+
 ## 0.0.63
 
 - Restore release binaries and installers. 0.0.62 was published to crates.io only, because its Apple Silicon build ran on a retired GitHub runner.
