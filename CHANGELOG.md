@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.65
+
+- New `--root` option for a single notebook: notebooks in subfolders can import shared files from the project folder, and `/`-paths and `.calepin/` follow the project root, as in plain Typst and website builds ([#128](https://github.com/vincentarelbundock/calepin/issues/128)).
+- New `--execute-dir` option and `execute-dir` config key to choose the directory that R, Python, and Jupyter chunks run in ([#128](https://github.com/vincentarelbundock/calepin/issues/128)).
+- A plain Typst preview no longer fails when a chunk was added since the last Calepin run; the new chunk shows its code without output ([#128](https://github.com/vincentarelbundock/calepin/issues/128)).
+- Fix arguments after `--` being taken as the output path when no output was given ([#128](https://github.com/vincentarelbundock/calepin/issues/128)).
+- TikZ diagrams fall back to `pdflatex` when Tectonic is not installed.
+
 ## 0.0.64
 
 - Fix website page titles set through a shared template. A title passed as content, such as `title: [My page]` in `<website-metadata>`, now shows in navigation, page titles, and feeds instead of the file name. Thanks to [@tpoisot](https://github.com/tpoisot) ([#135](https://github.com/vincentarelbundock/calepin/issues/135)).
