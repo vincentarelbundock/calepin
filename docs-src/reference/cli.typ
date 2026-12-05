@@ -77,7 +77,7 @@ Options:
 ```text
 Preprocess, then invoke typst compile
 
-Usage: calepin compile [OPTIONS] <INPUT> [OUTPUT] [TYPST_ARGS]...
+Usage: calepin compile [OPTIONS] <INPUT> [OUTPUT] [-- <TYPST_ARGS>...]
 
 Arguments:
   <INPUT>
@@ -133,7 +133,7 @@ Options:
 ```text
 Watch and preprocess, optionally delegating rendering to typst watch
 
-Usage: calepin watch [OPTIONS] <INPUT> [OUTPUT] [TYPST_ARGS]...
+Usage: calepin watch [OPTIONS] <INPUT> [OUTPUT] [-- <TYPST_ARGS>...]
 
 Arguments:
   <INPUT>

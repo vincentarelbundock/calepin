@@ -184,7 +184,7 @@ pub struct CompileArgs {
     pub common: CommonArgs,
 
     /// Arguments forwarded to typst compile after `--`
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    #[arg(last = true, allow_hyphen_values = true)]
     pub typst_args: Vec<String>,
 }
 
@@ -225,7 +225,7 @@ pub struct WatchArgs {
     pub common: CommonArgs,
 
     /// Arguments forwarded to typst watch after `--`
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    #[arg(last = true, allow_hyphen_values = true)]
     pub typst_args: Vec<String>,
 }
 
@@ -371,6 +371,38 @@ mod tests {
                 );
             }
             other => panic!("expected compile command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn typst_args_after_separator_do_not_fill_missing_output() {
+        let cli = Cli::try_parse_from([
+            "calepin",
+            "compile",
+            "paper.typ",
+            "--format",
+            "pdf",
+            "--",
+            "--font-path",
+            ".",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Compile(args) => {
+                assert_eq!(args.output, None);
+                assert_eq!(args.typst_args, vec!["--font-path", "."]);
+            }
+            other => panic!("expected compile command, got {other:?}"),
+        }
+
+        let cli = Cli::try_parse_from(["calepin", "watch", "paper.typ", "--", "--font-path", "."])
+            .unwrap();
+        match cli.command {
+            Command::Watch(args) => {
+                assert_eq!(args.output, None);
+                assert_eq!(args.typst_args, vec!["--font-path", "."]);
+            }
+            other => panic!("expected watch command, got {other:?}"),
         }
     }
 

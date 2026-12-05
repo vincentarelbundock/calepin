@@ -210,6 +210,93 @@ Body text.
     );
 }
 
+#[test]
+fn plain_typst_preview_tolerates_chunk_added_after_last_run() {
+    if !has_command("typst") || !has_command("python3") || !has_pdftotext() {
+        return;
+    }
+
+    let dir = typst_accessible_tempdir();
+    let paper = dir.path().join("paper.typ");
+    std::fs::write(
+        &paper,
+        "#import \"/.calepin/calepin.typ\" as calepin\n#show: calepin.document\n\n```python\nprint(40 + 2)\n```\n",
+    )
+    .unwrap();
+    let run = Command::new(calepin_bin())
+        .args(["compile", "paper.typ", "--quiet"])
+        .current_dir(dir.path())
+        .output()
+        .expect("failed to run calepin");
+    assert!(
+        run.status.success(),
+        "calepin compile failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let typst_compile = |extra: &[&str]| {
+        Command::new("typst")
+            .args(["compile", "paper.typ", "preview.pdf"])
+            .args(extra)
+            .current_dir(dir.path())
+            .output()
+            .expect("failed to run typst")
+    };
+
+    // Chunks added since the run have no stored result yet: an echoed one, a
+    // hidden-source figure that prose references, and a relocation. The plain
+    // preview should still compile, honour `#| echo: false`, and keep the
+    // figure reference resolvable.
+    let mut source = std::fs::read_to_string(&paper).unwrap();
+    source.push_str(concat!(
+        "\n```python\nprint('new-visible')\n```\n",
+        "\n```python\n#| label: fig-new\n#| echo: false\nprint('new-hidden')\n```\n",
+        "\nSee @fig-new.\n",
+        "\n#calepin.results(\"chunk-2\")\n",
+    ));
+    std::fs::write(&paper, &source).unwrap();
+    let preview = typst_compile(&[]);
+    assert!(
+        preview.status.success(),
+        "plain typst preview failed:\n{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let text = Command::new("pdftotext")
+        .args(["preview.pdf", "-"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("42"), "stored output should remain:\n{text}");
+    assert!(
+        text.contains("new-visible"),
+        "echoed source should show:\n{text}"
+    );
+    assert!(
+        !text.contains("new-hidden"),
+        "`#| echo: false` source should stay hidden:\n{text}"
+    );
+
+    // Under Calepin itself a missing result is still an error, not a silently
+    // empty chunk.
+    let managed = typst_compile(&["--input", "calepin-mode=render"]);
+    assert!(
+        !managed.status.success(),
+        "a managed render with a missing result should fail"
+    );
+
+    // A relocation naming no chunk at all is still an error.
+    source.push_str("\n#calepin.results(\"no-such-chunk\")\n");
+    std::fs::write(&paper, &source).unwrap();
+    let typo = typst_compile(&[]);
+    assert!(!typo.status.success(), "unknown label should fail");
+    assert!(
+        String::from_utf8_lossy(&typo.stderr).contains("no-such-chunk"),
+        "error should name the unknown label:\n{}",
+        String::from_utf8_lossy(&typo.stderr)
+    );
+}
+
 fn typst_accessible_tempdir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("calepin-typst-test-")

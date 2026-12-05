@@ -1,6 +1,6 @@
 #import "../core/config.typ": _runtime-config
 #import "../core/results.typ": _result-chunk, _results-document
-#import "../core/target.typ": _is-query
+#import "../core/target.typ": _is-managed, _is-query
 #import "chunk-support.typ": _derive-label, _disable-raw-chunk-transforms, _without-raw-chunk-transforms
 #import "chunk-support.typ": _raw-node, _raw-text, _relocate-opts, _sync-auto-label-counter
 #import "code.typ": _html-themed-raw-block, _input-block
@@ -139,6 +139,33 @@
     }
   }
   0
+}
+
+// The `#| echo:` directive of a fence header, or none. Calepin parses the
+// header on the Rust side and stores the result, so this is only read when a
+// plain Typst preview meets a chunk added since the last run.
+#let _qmd-header-echo(body) = {
+  let code = _raw-text(body)
+  let code = if code.starts-with("\n") { code.slice(1) } else { code }
+  for line in code.split("\n") {
+    let trimmed = line.trim()
+    if not trimmed.starts-with("#|") {
+      return none
+    }
+    let directive = trimmed.slice(2).trim()
+    let colon = directive.position(":")
+    if colon != none and directive.slice(0, colon).trim() == "echo" {
+      let value = directive.slice(colon + 1).trim()
+      return if value in ("false", "FALSE", "False") {
+        false
+      } else if value in ("true", "TRUE", "True") {
+        true
+      } else {
+        none
+      }
+    }
+  }
+  none
 }
 
 // How many panels a `fig-` label can address. The panels themselves only exist
@@ -359,6 +386,11 @@
             options.insert(key, stored.at(key))
           }
         }
+      } else if not _is-managed() {
+        let header-echo = _qmd-header-echo(body)
+        if header-echo != none {
+          options.insert("echo", header-echo)
+        }
       }
       let show-echo = options.at("echo") == true
       let results-mode = options.at("results")
@@ -383,7 +415,20 @@
       let renders-results = (
         results-path != none and results-path != "" and not _results-hidden(results-mode)
       )
-      if renders-results {
+      if renders-results and chunk == none and not _is-managed() {
+        // Plain Typst preview of a chunk added since the last Calepin run: no
+        // output yet. Show the source if it echoes, and keep `@fig-`/`@tbl-`
+        // references resolvable with the query pass's empty placeholders (an
+        // echoed listing carries its own `lst-` label). Under Calepin itself a
+        // missing result stays an error in `_render-results`.
+        if show-echo {
+          _listing-block(code, engine, label, crossref-labels, options)
+        }
+        let unanchored = crossref-labels.filter(name => (
+          type(name) == str and not (show-echo and name.starts-with("lst-"))
+        ))
+        _query-crossref-placeholders(unanchored, options, body)
+      } else if renders-results {
         // The renderer owns the echo when results are shown here: under
         // `results-location: "statement"` it splits the source across the
         // output, and otherwise emits it once ahead of everything.
@@ -559,10 +604,10 @@
       let results-path = runtime-config.at("results", default: none)
       if results-path != none and results-path != "" {
         let chunk = _result-chunk(_results-document(config: runtime-config), label)
-        if chunk == none {
+        let opts = _relocate-opts.final().at(label, default: none)
+        if chunk == none and (_is-managed() or opts == none) {
           panic("calepin.results: no chunk is labeled `" + label + "`")
         }
-        let opts = _relocate-opts.final().at(label, default: none)
         if opts == none {
           panic("calepin.results: cannot find a chunk labeled `" + label + "` to relocate")
         }
@@ -577,13 +622,17 @@
           let defaults = _resolve-options-for(_call-defaults)
           overrides.insert("results", defaults.at("results"))
         }
-        _render-results(
-          label,
-          opts,
-          anchor: hidden,
-          overrides: overrides,
-          config: runtime-config,
-        )
+        // A chunk added since the last run has no output to relocate yet in a
+        // plain Typst preview; the checks above keep it an error under Calepin.
+        if chunk != none {
+          _render-results(
+            label,
+            opts,
+            anchor: hidden,
+            overrides: overrides,
+            config: runtime-config,
+          )
+        }
       }
     }
   }
