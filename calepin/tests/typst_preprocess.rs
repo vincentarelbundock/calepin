@@ -297,6 +297,147 @@ fn plain_typst_preview_tolerates_chunk_added_after_last_run() {
     );
 }
 
+#[test]
+fn notebook_root_and_execute_dir_are_independent() {
+    if !has_command("typst") || !has_command("python3") || !has_pdftotext() {
+        return;
+    }
+
+    let dir = typst_accessible_tempdir();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(project.join("chapters")).unwrap();
+    std::fs::write(project.join("lib.typ"), "#let shared = [Shared text.]\n").unwrap();
+    std::fs::write(
+        project.join("chapters/intro.typ"),
+        concat!(
+            "#import \"/.calepin/calepin.typ\" as calepin\n",
+            "#import \"../lib.typ\": shared\n",
+            "#show: calepin.document\n",
+            "#shared\n\n",
+            "```python\nimport os\nprint('cwd=' + os.path.basename(os.getcwd()))\n```\n",
+        ),
+    )
+    .unwrap();
+
+    let compile = |extra: &[&str]| {
+        let output = Command::new(calepin_bin())
+            .arg("compile")
+            .args(extra)
+            .args(["chapters/intro.typ", "--quiet"])
+            .current_dir(&project)
+            .output()
+            .expect("failed to run calepin");
+        assert!(
+            output.status.success(),
+            "calepin compile {extra:?} failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = Command::new("pdftotext")
+            .args(["chapters/intro.pdf", "-"])
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&text.stdout).into_owned()
+    };
+
+    // `--root` lets the notebook import from above its folder and keeps the
+    // artifacts at the project root, but code still runs beside the notebook.
+    let text = compile(&["--root", "."]);
+    assert!(
+        text.contains("Shared text."),
+        "import should resolve:\n{text}"
+    );
+    assert!(
+        text.contains("cwd=chapters"),
+        "code should run in chapters/:\n{text}"
+    );
+    assert!(
+        project
+            .join(".calepin/chapters/intro/results.json")
+            .is_file(),
+        "artifacts should live under the project root"
+    );
+
+    // `--execute-dir` moves only where code runs.
+    let text = compile(&["--root", ".", "--execute-dir", "."]);
+    assert!(
+        text.contains("cwd=project"),
+        "code should run in project/:\n{text}"
+    );
+
+    // A relative output path stays beside the notebook under `--root`.
+    let explicit = Command::new(calepin_bin())
+        .args([
+            "compile",
+            "--root",
+            "..",
+            "intro.typ",
+            "report.pdf",
+            "--quiet",
+        ])
+        .current_dir(project.join("chapters"))
+        .output()
+        .unwrap();
+    assert!(
+        explicit.status.success(),
+        "compile with explicit output failed:\n{}",
+        String::from_utf8_lossy(&explicit.stderr)
+    );
+    assert!(project.join("chapters/report.pdf").is_file());
+    assert!(!project.join("report.pdf").exists());
+
+    // Script extraction runs no code, so a not-yet-created execution
+    // directory is no obstacle; running chunks is.
+    let script = Command::new(calepin_bin())
+        .args([
+            "compile",
+            "--root",
+            ".",
+            "--execute-dir",
+            "not-yet",
+            "chapters/intro.typ",
+            "--format",
+            "script",
+            "--quiet",
+        ])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        script.status.success(),
+        "script extraction failed:\n{}",
+        String::from_utf8_lossy(&script.stderr)
+    );
+    let run = Command::new(calepin_bin())
+        .args([
+            "compile",
+            "--root",
+            ".",
+            "--execute-dir",
+            "not-yet",
+            "chapters/intro.typ",
+            "--force",
+            "--quiet",
+        ])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(!run.status.success(), "running chunks needs the directory");
+
+    // A website's root is its source directory.
+    std::fs::create_dir_all(project.join("site")).unwrap();
+    std::fs::write(project.join("site/calepin.toml"), "title = \"Site\"\n").unwrap();
+    let website = Command::new(calepin_bin())
+        .args(["compile", "site", "--root", "."])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        !website.status.success(),
+        "--root should be rejected for a website"
+    );
+}
+
 fn typst_accessible_tempdir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("calepin-typst-test-")

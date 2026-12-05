@@ -269,6 +269,18 @@ pub struct CommonArgs {
     #[arg(long)]
     pub config: Option<PathBuf>,
 
+    /// Project root for a single notebook: where `/`-paths resolve, how far
+    /// up imports may reach, and where `.calepin/` lives (default: the
+    /// notebook's folder). Does not change where code runs; see
+    /// `--execute-dir`.
+    #[arg(long, value_name = "DIR")]
+    pub root: Option<PathBuf>,
+
+    /// Directory that R, Python, and Jupyter chunks run in (default: each
+    /// notebook's folder). Overrides the `execute-dir` config key.
+    #[arg(long, value_name = "DIR")]
+    pub execute_dir: Option<PathBuf>,
+
     /// Quiet mode
     #[arg(short, long)]
     pub quiet: bool,

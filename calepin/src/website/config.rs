@@ -19,6 +19,9 @@ pub(super) struct WebsiteConfig {
     // exists so `deny_unknown_fields` accepts `[toc]` in calepin.toml.
     #[serde(rename = "toc")]
     pub(super) _toc: Option<toml::Value>,
+    // Resolved from `CalepinConfig` (config.rs), like `toc`.
+    #[serde(rename = "execute-dir")]
+    pub(super) _execute_dir: Option<toml::Value>,
     pub(super) title: Option<String>,
     pub(super) description: Option<String>,
     #[serde(rename(deserialize = "base-url"), alias = "base_url")]

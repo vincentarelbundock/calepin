@@ -53,6 +53,10 @@ pub(crate) use image_meta::image_meta_relative_path;
 pub struct PreprocessOptions {
     pub input: PathBuf,
     pub root: Option<PathBuf>,
+    /// Directory code chunks run in, from `--execute-dir`. Takes precedence
+    /// over the `execute-dir` config key; with neither, chunks run in the
+    /// notebook's own directory.
+    pub execute_dir: Option<PathBuf>,
     pub config: Option<PathBuf>,
     pub display_root: Option<PathBuf>,
     pub quiet: bool,
@@ -318,7 +322,11 @@ pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessP
     // untouched until results and the completed store are ready to publish.
     layout.render_input = layout.entry_relative_path("wrapper.typ");
 
-    let cwd = layout.work_dir.clone();
+    let cwd = resolve_execute_dir(
+        options.execute_dir.as_deref(),
+        config.execute_dir.as_deref(),
+        &layout.work_dir,
+    )?;
     let timeout = options.timeout.map(Duration::from_secs);
     let fingerprint = preprocess_fingerprint(
         &layout,
@@ -779,6 +787,7 @@ pub fn execute_preprocess_plan_with_chunk_progress(
     std::fs::create_dir_all(&staged_figures_dir)
         .with_context(|| format!("failed to create {}", staged_figures_dir.display()))?;
 
+    ensure_execute_dir(&plan.cwd)?;
     let execution_config = ExecutionConfig {
         cwd: plan.cwd.clone(),
         executables: plan.executables.clone(),
@@ -952,6 +961,38 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         theme: plan.theme,
         store: serde_json::Value::Object(completed_store),
     })
+}
+
+/// The directory engine sessions start in: `--execute-dir`, else the
+/// `execute-dir` config key, else the notebook's own directory. Existence is
+/// checked only when chunks actually run (`ensure_execute_dir`), so script
+/// extraction works before a configured directory exists.
+fn resolve_execute_dir(
+    cli: Option<&Path>,
+    config: Option<&Path>,
+    notebook_dir: &Path,
+) -> Result<PathBuf> {
+    let Some(dir) = cli.or(config) else {
+        return Ok(notebook_dir.to_path_buf());
+    };
+    match fs::canonicalize(dir) {
+        Ok(resolved) => Ok(resolved),
+        Err(_) if dir.is_absolute() => Ok(dir.to_path_buf()),
+        Err(_) => Ok(std::env::current_dir()
+            .context("failed to read the current directory")?
+            .join(dir)),
+    }
+}
+
+fn ensure_execute_dir(dir: &Path) -> Result<()> {
+    if dir.is_dir() {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "execution directory (`--execute-dir` / `execute-dir`) is not a directory: {}",
+            dir.display()
+        ))
+    }
 }
 
 fn page_meta_path(layout: &LayoutPaths) -> PathBuf {
@@ -1242,6 +1283,38 @@ mod tests {
     }
 
     #[test]
+    fn execute_dir_prefers_cli_then_config_then_notebook_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let notebook_dir = temp.path().join("chapters");
+        let cli_dir = temp.path().join("cli");
+        let config_dir = temp.path().join("config");
+        for dir in [&notebook_dir, &cli_dir, &config_dir] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let canon = |path: &Path| fs::canonicalize(path).unwrap();
+
+        assert_eq!(
+            resolve_execute_dir(Some(&cli_dir), Some(&config_dir), &notebook_dir).unwrap(),
+            canon(&cli_dir)
+        );
+        assert_eq!(
+            resolve_execute_dir(None, Some(&config_dir), &notebook_dir).unwrap(),
+            canon(&config_dir)
+        );
+        assert_eq!(
+            resolve_execute_dir(None, None, &notebook_dir).unwrap(),
+            notebook_dir
+        );
+        // A missing directory resolves (script extraction never runs code) and
+        // is rejected only when chunks are about to run.
+        let missing = temp.path().join("missing");
+        let resolved = resolve_execute_dir(Some(&missing), None, &notebook_dir).unwrap();
+        assert_eq!(resolved, missing);
+        let error = ensure_execute_dir(&resolved).unwrap_err().to_string();
+        assert!(error.contains("execute-dir"), "{error}");
+    }
+
+    #[test]
     fn page_meta_roundtrips_and_detects_stale_source() {
         let temp = tempfile::tempdir().unwrap();
         let input = temp.path().join("page.typ");
@@ -1372,6 +1445,7 @@ mod tests {
         let plan = prepare_preprocess_plan(PreprocessOptions {
             input,
             root: Some(dir.path().to_path_buf()),
+            execute_dir: None,
             config: Some(dir.path().join("calepin.toml")),
             display_root: None,
             quiet: true,
@@ -1407,6 +1481,7 @@ mod tests {
         let plan = prepare_preprocess_plan(PreprocessOptions {
             input,
             root: Some(dir.path().to_path_buf()),
+            execute_dir: None,
             config: None,
             display_root: None,
             quiet: true,
@@ -1443,6 +1518,7 @@ mod tests {
         let plan = prepare_preprocess_plan(PreprocessOptions {
             input,
             root: Some(dir.path().to_path_buf()),
+            execute_dir: None,
             config: Some(dir.path().join("calepin.toml")),
             display_root: None,
             quiet: true,

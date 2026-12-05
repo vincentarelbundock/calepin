@@ -35,6 +35,9 @@ pub struct CalepinConfig {
     /// Directory (relative to project root) for generated Calepin assets.
     /// `None` means the built-in default `.calepin`.
     pub asset_dir: Option<PathBuf>,
+    /// Directory that code chunks run in, resolved from `config_dir`. `None`
+    /// means each notebook's own directory.
+    pub execute_dir: Option<PathBuf>,
     pub toc: TocConfig,
     /// `.tmTheme` files for syntax colors, resolved from `config_dir`. They
     /// drive both targets: the CSS variables behind HTML's light/dark classes,
@@ -98,6 +101,7 @@ impl CalepinConfig {
             theme: raw.theme,
             store: raw.store,
             asset_dir,
+            execute_dir: raw.execute_dir.map(|dir| config_dir.join(expand_home(dir))),
             toc,
             highlight_light: raw.highlight_light,
             highlight_dark: raw.highlight_dark,
@@ -206,6 +210,7 @@ fn validate_override_root(root: &str) -> Result<()> {
         "default_language",
         "description",
         "executables",
+        "execute-dir",
         "favicon",
         "feeds",
         "footer",
@@ -362,6 +367,8 @@ struct RawCalepinConfig {
     store: BTreeMap<String, toml::Value>,
     #[serde(rename = "asset-dir")]
     asset_dir: Option<PathBuf>,
+    #[serde(rename = "execute-dir")]
+    execute_dir: Option<PathBuf>,
     #[serde(default)]
     toc: TocConfig,
     #[serde(rename = "highlight-light")]
@@ -578,6 +585,19 @@ fn resolve_asset_dir(value: Option<PathBuf>) -> Result<Option<PathBuf>> {
 mod tests {
     use super::*;
     use crate::utils::testutil::{env_lock, EnvVarGuard};
+
+    #[test]
+    fn execute_dir_resolves_from_config_file_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let config_dir = temp.path().join("cfg");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let config_path = config_dir.join("calepin.toml");
+        std::fs::write(&config_path, "execute-dir = \"../data\"\n").unwrap();
+
+        let config = CalepinConfig::load(temp.path(), Some(&config_path)).unwrap();
+
+        assert_eq!(config.execute_dir, Some(config_dir.join("../data")));
+    }
 
     #[test]
     fn missing_config_uses_current_defaults() {

@@ -20,12 +20,17 @@ Relative paths written inside the config resolve relative to the config file's o
 
 `asset-dir` controls where Calepin writes generated runtime files and browser-facing assets, including theme CSS, JavaScript, and fonts. The default is `.calepin`, which works in local preview. Some hosts like Netlify do not serve files from dot-directories, so deployed pages can sometimes load without styling, search, dark-mode toggles, or other theme JavaScript even though they looked correct locally. For sites published to those hosts, set `asset-dir = "_calepin"` before building.
 
+`execute-dir` sets the directory that R, Python, and Jupyter chunks run in, so that relative paths in code such as `read.csv("data/survey.csv")` resolve from there. By default each notebook's code runs in the notebook's own folder. Like other paths in the config, it resolves from the config file's directory. The `--execute-dir` flag overrides it for a single notebook; see #link("basics.html#notebooks-in-subfolders")[notebooks in subfolders].
+
 ```toml
 # config.toml
 
 # Directory for generated Calepin runtime and website assets.
 # Default: ".calepin". Use "_calepin" for Netlify or GitHub Pages.
 asset-dir = ".calepin"
+
+# Directory that code chunks run in. Default: each notebook's folder.
+#execute-dir = "."
 
 [executables]
 typst = "typst"                    # Typst binary (can be name or full path)

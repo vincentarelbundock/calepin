@@ -148,7 +148,7 @@ pub(crate) fn validate_forwarded_typst_args(
         }
         if arg == "--root" || arg.starts_with("--root=") {
             return Err(anyhow!(
-                "`--root` is managed by Calepin and cannot be forwarded to Typst"
+                "`--root` is managed by Calepin and cannot be forwarded to Typst; use `calepin compile --root` or `calepin watch --root` instead"
             ));
         }
         if format == Some(OutputFormat::Html)
@@ -344,12 +344,14 @@ pub(crate) fn resolve_output_path(
                 path.with_extension(extension)
             }
         }
+        // A relative output sits beside the notebook, whatever `--root` says,
+        // so choosing a project root never moves (or overwrites) outputs.
         Some(path) => {
-            let with_root = layout.root.join(path);
+            let beside_notebook = layout.work_dir.join(path);
             if path.extension().is_some() {
-                with_root
+                beside_notebook
             } else {
-                with_root.with_extension(extension)
+                beside_notebook.with_extension(extension)
             }
         }
         None => layout
@@ -366,6 +368,9 @@ fn resolve_output_arg_path(
 ) -> PathBuf {
     let extension = output_extension(format);
     match output {
+        // Typst runs from the project root; make a relative output explicit so
+        // it lands beside the notebook, as `resolve_output_path` reports.
+        Some(path) if path.is_relative() => resolve_output_path(layout, Some(path), format),
         Some(path) if path.extension().is_some() => path.to_path_buf(),
         Some(path) => path.with_extension(extension),
         None => layout
@@ -710,6 +715,30 @@ mod tests {
         assert!(!args.contains(&"--features=html".to_string()));
     }
     #[test]
+    fn relative_output_stays_beside_notebook_under_project_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let chapters = dir.path().join("chapters");
+        std::fs::create_dir_all(&chapters).unwrap();
+        let input = chapters.join("intro.typ");
+        std::fs::write(&input, "").unwrap();
+        let layout = resolve_layout(&input, Some(dir.path())).unwrap();
+        let expected = layout.work_dir.join("report.pdf");
+
+        let resolved = resolve_render_output(
+            &layout,
+            Some(Path::new("report.pdf")),
+            Some(OutputFormat::Pdf),
+        );
+
+        assert_eq!(resolved.path, expected);
+        assert_eq!(resolved.arg_path, expected);
+        assert_eq!(
+            resolve_output_path(&layout, None, None),
+            layout.work_dir.join("intro.pdf")
+        );
+    }
+
+    #[test]
     fn resolve_output_path_uses_explicit_then_default_extension() {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("paper.typ");
@@ -788,7 +817,10 @@ mod tests {
             .windows(2)
             .any(|pair| pair == ["--input", "calepin-target=paged"]));
         assert!(args.windows(2).any(|pair| pair == ["--format", "pdf"]));
-        assert!(args.contains(&"paper.pdf".to_string()));
+        let expected_output = layout.work_dir.join("paper.pdf");
+        assert!(args
+            .iter()
+            .any(|arg| Path::new(arg) == expected_output.as_path()));
     }
 
     #[test]

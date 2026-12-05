@@ -159,7 +159,25 @@ fn website_icon_cache_dir(asset_dir: &Path) -> PathBuf {
     asset_dir.join(ICON_CACHE_SUBDIR)
 }
 
+/// `--root` and `--execute-dir` are single-notebook flags: a website's root is
+/// its source directory, and its pages' execution directory comes from the
+/// `execute-dir` key in `calepin.toml`.
+fn reject_single_notebook_flags(common: &crate::cli::CommonArgs) -> Result<()> {
+    if common.root.is_some() {
+        return Err(anyhow!(
+            "`--root` applies to a single .typ input; a website's root is its source directory"
+        ));
+    }
+    if common.execute_dir.is_some() {
+        return Err(anyhow!(
+            "`--execute-dir` applies to a single .typ input; for a website, set `execute-dir` in calepin.toml"
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn build_from_compile_args(args: CompileArgs) -> Result<()> {
+    reject_single_notebook_flags(&args.common)?;
     let current_dir = std::env::current_dir()?;
     let config_path =
         discover_website_config(&current_dir, &args.input, args.common.config.as_deref())?;
@@ -203,6 +221,7 @@ pub(crate) fn build_from_compile_args(args: CompileArgs) -> Result<()> {
 }
 
 pub(crate) fn watch_from_watch_args(args: WatchArgs) -> Result<()> {
+    reject_single_notebook_flags(&args.common)?;
     let current_dir = std::env::current_dir()?;
     let config_path =
         discover_website_config(&current_dir, &args.input, args.common.config.as_deref())?;

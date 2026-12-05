@@ -60,7 +60,8 @@ pub fn extract_scripts(args: CompileArgs) -> Result<()> {
     let keep_intermediates = args.common.keep_intermediates;
     let plan = prepare_preprocess_plan(PreprocessOptions {
         input: args.input,
-        root: None,
+        root: args.common.root,
+        execute_dir: args.common.execute_dir,
         config: args.common.config,
         display_root: None,
         quiet: args.common.quiet,

@@ -114,6 +114,35 @@ Compiling another notebook changes the generic import's active fallback. When se
 
 For `chapters/intro.typ`, the corresponding path is `/.calepin/chapters/intro/calepin.typ`. A notebook-specific facade always uses that notebook's artifacts and ignores which notebook is active. Both import forms continue to work when Calepin drives Typst; Calepin's internal inputs take precedence for the generic form.
 
+= Notebooks in subfolders
+
+By default, a notebook's folder is its whole project: `/`-paths resolve from that folder, imports cannot reach above it, `.calepin/` is created there, and code chunks run there. For a project organized in subfolders, such as a book with shared files at the top,
+
+```
+myproject/
+  template.typ
+  refs.bib
+  data/survey.csv
+  chapters/intro.typ
+```
+
+pass the project folder with `--root`:
+
+```sh
+calepin compile --root . chapters/intro.typ
+```
+
+`chapters/intro.typ` can then `#import "../template.typ"`, `/refs.bib` means `myproject/refs.bib`, and the artifacts live under `myproject/.calepin/chapters/intro/`. The rendered output, and any relative output path you pass, still goes beside the notebook. This matches how plain Typst sees the project with `typst compile --root .`, and how website builds work.
+
+`--root` does not change where code runs. Code chunks still run in `chapters/`, so `read.csv("data/survey.csv")` looks for `chapters/data/survey.csv`. To run code from the project folder instead, add `--execute-dir`:
+
+```sh
+calepin compile --root . --execute-dir . chapters/intro.typ
+```
+
+The two options are independent, and each keeps its default when omitted. `execute-dir` can also be set in #link("config.html")[`config.toml`]; the flag takes precedence. Both flags work with `calepin watch` too. For a website, the root is always the website source directory, and `execute-dir` comes from its `calepin.toml`.
+
+
 Avoid wildcard imports such as `#import "/.calepin/calepin.typ": *`: the exported `document` adapter would shadow Typst's built-in `document` element and break rules such as `#set document(...)`.
 
 See #link("../editors.html")[Editor integration] for editor-specific setup. Deleting `.calepin` removes the generated runtime and results; run `calepin compile` again before restarting the preview.

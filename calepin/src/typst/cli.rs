@@ -376,7 +376,8 @@ pub fn handle_compile(args: CompileArgs) -> Result<()> {
     let mut site_context = SiteContextInput::default();
     let output = preprocess_cached(PreprocessOptions {
         input: args.input,
-        root: None,
+        root: args.common.root,
+        execute_dir: args.common.execute_dir,
         config: args.common.config,
         display_root: None,
         quiet: args.common.quiet,
@@ -905,6 +906,8 @@ mod tests {
             port: None,
             common: CommonArgs {
                 config: None,
+                root: None,
+                execute_dir: None,
                 quiet: true,
                 timeout: None,
                 sets: Vec::new(),

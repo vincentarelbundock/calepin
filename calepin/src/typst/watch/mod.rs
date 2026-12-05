@@ -112,7 +112,8 @@ fn start_html_output_postprocessor(
 fn preprocess_options(args: &WatchArgs, sync_pages: bool) -> PreprocessOptions {
     PreprocessOptions {
         input: args.input.clone(),
-        root: None,
+        root: args.common.root.clone(),
+        execute_dir: args.common.execute_dir.clone(),
         config: args.common.config.clone(),
         display_root: None,
         quiet: args.common.quiet,

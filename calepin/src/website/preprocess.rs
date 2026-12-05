@@ -163,6 +163,7 @@ pub(super) fn preprocess_documents(
             let mut plan = prepare_preprocess_plan(PreprocessOptions {
                 input: input.to_path_buf(),
                 root: Some(options.src_dir.to_path_buf()),
+                execute_dir: None,
                 config: Some(options.config_path.to_path_buf()),
                 display_root: Some(display_root.clone()),
                 quiet: options.quiet,

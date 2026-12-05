@@ -104,6 +104,12 @@ Options:
       --config <CONFIG>
           Path to project config TOML
 
+      --root <DIR>
+          Project root for a single notebook: where `/`-paths resolve, how far up imports may reach, and where `.calepin/` lives (default: the notebook's folder). Does not change where code runs; see `--execute-dir`
+
+      --execute-dir <DIR>
+          Directory that R, Python, and Jupyter chunks run in (default: each notebook's folder). Overrides the `execute-dir` config key
+
   -q, --quiet
           Quiet mode
 
@@ -170,6 +176,12 @@ Options:
 
       --config <CONFIG>
           Path to project config TOML
+
+      --root <DIR>
+          Project root for a single notebook: where `/`-paths resolve, how far up imports may reach, and where `.calepin/` lives (default: the notebook's folder). Does not change where code runs; see `--execute-dir`
+
+      --execute-dir <DIR>
+          Directory that R, Python, and Jupyter chunks run in (default: each notebook's folder). Overrides the `execute-dir` config key
 
   -q, --quiet
           Quiet mode

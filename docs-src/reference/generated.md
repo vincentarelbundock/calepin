@@ -37,6 +37,7 @@
 - `theme`
 - `store`
 - `asset-dir`
+- `execute-dir`
 - `toc`
 - `highlight-light`
 - `highlight-dark`
