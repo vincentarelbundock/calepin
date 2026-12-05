@@ -162,7 +162,8 @@ jobs:
         with:
           node-version: '20'
       - run: cd editors/vscode && npm install --no-audit --no-fund
-      - uses: actions/download-artifact@v8
+      - id: vsix
+        uses: actions/download-artifact@v8
         with:
           pattern: vsix-*
           path: editors/vscode/dist
@@ -177,13 +178,27 @@ jobs:
             echo "Skipping Marketplace: $VERSION is a pre-release (VS Marketplace only accepts X.Y.Z)."
             exit 0
           fi
+          # Only a version that is already on the Marketplace may be skipped
+          # (e.g. on a rerun). Any other failure, such as an expired VSCE_PAT,
+          # fails the job instead of passing silently.
           for v in editors/vscode/dist/*.vsix; do
-            if ! npx --prefix editors/vscode vsce publish --no-dependencies --packagePath "$v" -p "$VSCE_PAT"; then
-              echo "vsce publish failed for $v (likely already published); continuing"
+            if ! out=$(npx --prefix editors/vscode vsce publish --no-dependencies --packagePath "$v" -p "$VSCE_PAT" 2>&1); then
+              echo "$out"
+              if grep -qi "already exists" <<<"$out"; then
+                echo "$v is already published; skipping"
+              else
+                echo "::error::vsce publish failed for $v"
+                exit 1
+              fi
+            else
+              echo "$out"
             fi
           done
 
       - name: Publish to Open VSX
+        # Each channel publishes even when an earlier one failed (e.g. an
+        # expired VSCE_PAT); the job still fails if any of them did.
+        if: ${{ !cancelled() && steps.vsix.outcome == 'success' }}
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
           VSX_PAT: ${{ secrets.VSX_PAT }}
@@ -194,12 +209,23 @@ jobs:
             exit 1
           fi
           for v in editors/vscode/dist/*.vsix; do
-            if ! npx --prefix editors/vscode ovsx publish "$v" -p "$TOKEN"; then
-              echo "ovsx publish failed for $v (likely already published); continuing"
+            if ! out=$(npx --prefix editors/vscode ovsx publish "$v" -p "$TOKEN" 2>&1); then
+              echo "$out"
+              if grep -qi "already published\|already exists" <<<"$out"; then
+                echo "$v is already published; skipping"
+              else
+                echo "::error::ovsx publish failed for $v"
+                exit 1
+              fi
+            else
+              echo "$out"
             fi
           done
 
       - name: Attach VSIX to GitHub Release
+        # Each channel publishes even when an earlier one failed (e.g. an
+        # expired VSCE_PAT); the job still fails if any of them did.
+        if: ${{ !cancelled() && steps.vsix.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.gate.outputs.tag }}
