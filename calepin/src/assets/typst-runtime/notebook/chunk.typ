@@ -248,21 +248,16 @@
   }
 }
 
+// Drop the leading `#|` option lines, exactly as Rust's header parser does
+// before it executes and stores a chunk's source: everything after the header,
+// blank lines included, is the chunk's code.
 #let _strip-qmd-header(code) = {
-  let out = ""
-  let reading-header = true
-  for line in code.split("\n") {
-    if reading-header and line.trim().starts-with("#|") {
-      continue
-    }
-    reading-header = false
-    if out == "" {
-      out = line
-    } else {
-      out += "\n" + line
-    }
+  let lines = code.split("\n")
+  let start = 0
+  while start < lines.len() and lines.at(start).trim().starts-with("#|") {
+    start += 1
   }
-  out
+  lines.slice(start).join("\n")
 }
 
 // `fallback` renders `body` when it turns out not to be a chunk after all,
@@ -328,9 +323,7 @@
       #_query-crossref-placeholders(crossref-labels, options, body)
     ]
   } else {
-    let code = _raw-text(body)
-    let code = if code.starts-with("\n") { code.slice(1) } else { code }
-    let code = _strip-qmd-header(code)
+    let code = _strip-qmd-header(_raw-text(body))
     let options = _resolve-options-for(options)
     let runtime-config = _runtime-config(bound: config)
     let results-path = runtime-config.at("results", default: none)
@@ -362,24 +355,35 @@
       // the fallbacks all style a raw element, so hand them the fence itself.
       fallback(_raw-node(body))
     } else {
+      // A plain Typst preview matches stored results to chunks by label, and
+      // an unlabeled chunk's label is its position: insert a chunk and every
+      // later `chunk-N` names a result computed from different code (#136).
+      // Each result records the source and engine that produced it, so a
+      // result whose source no longer matches this chunk is treated as not
+      // computed yet. Under Calepin the results are fresh (compile) or about to
+      // be refreshed (watch), so the check applies only to plain previews.
+      let stale = false
       if chunk != none {
-        let stored-source = chunk.at("source", default: "")
-        if stored-source != "" {
-          code = stored-source
-        } else {
-          // Results written before canonical source was stored can still
-          // contain the tail of a dotted engine version at the start of the
-          // raw body (for example `.2` for `julia-1.2`). Recover it from the
-          // already-canonical engine name instead of duplicating Rust's
-          // language/version parser in Typst.
-          let canonical-engine = chunk.at("engine", default: engine)
-          if canonical-engine != engine and canonical-engine.starts-with(engine + ".") {
-            let suffix = canonical-engine.slice(engine.len())
-            if code.starts-with(suffix + "\n") {
-              code = code.slice(suffix.len() + 1)
-            }
+        // Typst ends a fence's language tag at a dot, so in a plain preview
+        // ```julia-1.2 arrives as engine `julia-1` with `.2` as the first code
+        // line. The stored engine says what the tag really was.
+        let stored-engine = chunk.at("engine", default: engine)
+        let current-engine = engine
+        if stored-engine.starts-with(engine + ".") {
+          let suffix = stored-engine.slice(engine.len())
+          if code == suffix or code.starts-with(suffix + "\n") {
+            code = code.slice(calc.min(code.len(), suffix.len() + 1))
+            current-engine = stored-engine
           }
         }
+        // `source` is omitted from results.json when empty.
+        let stored-source = chunk.at("source", default: "")
+        stale = not _is-managed() and (stored-source != code or stored-engine != current-engine)
+      }
+      if stale {
+        chunk = none
+      }
+      if chunk != none {
         let stored = chunk.at("options", default: (:))
         for key in ("echo", "results", "results-location", "warning", "message") {
           if key in stored {
@@ -405,6 +409,8 @@
         stashed.insert(key, options.at(key))
       }
       stashed.insert("inline-output", options.at("inline-output"))
+      // A relocation of a stale chunk has nothing current to show either.
+      stashed.insert("stale", stale)
       _relocate-opts.update(reg => {
         reg.insert(label, stashed)
         reg
@@ -605,6 +611,9 @@
       if results-path != none and results-path != "" {
         let chunk = _result-chunk(_results-document(config: runtime-config), label)
         let opts = _relocate-opts.final().at(label, default: none)
+        if opts != none and opts.remove("stale", default: false) {
+          chunk = none
+        }
         if chunk == none and (_is-managed() or opts == none) {
           panic("calepin.results: no chunk is labeled `" + label + "`")
         }

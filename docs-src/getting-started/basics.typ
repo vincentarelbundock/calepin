@@ -103,7 +103,7 @@ typst compile paper.typ
 
 The generic import uses the artifacts from the most recently compiled or watched notebook when Calepin itself is not driving Typst. The document show rule replaces executable raw fences with their stored results, so ordinary Typst edits refresh normally in the preview.
 
-Typst tooling does not evaluate notebook code. After changing Python, R, Julia, shell, Jupyter, or diagram code, run Calepin again, or keep `calepin watch paper.typ --eval-only` running to refresh the results when the computational fingerprint changes. A chunk added since the last run has no stored result yet: the preview shows its source without output until Calepin runs again. Unlabeled chunks are matched to their results by position, so inserting one above existing chunks shifts the outputs below it until the next run; giving chunks a `label` avoids this.
+Typst tooling does not evaluate notebook code. After changing Python, R, Julia, shell, Jupyter, or diagram code, run Calepin again, or keep `calepin watch paper.typ --eval-only` running to refresh the results when the computational fingerprint changes. A stored result is shown only while its chunk's code is unchanged. A chunk you add or edit since the last run shows its source without output until Calepin runs again. Unlabeled chunks are matched to their results by position, so inserting one above existing chunks also blanks the outputs of the unlabeled chunks below it until the next run; giving chunks a `label` keeps their outputs visible.
 
 Compiling another notebook changes the generic import's active fallback. When several notebook previews must remain independent, use the generated notebook-specific facade:
 

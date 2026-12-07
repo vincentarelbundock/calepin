@@ -297,6 +297,107 @@ fn plain_typst_preview_tolerates_chunk_added_after_last_run() {
     );
 }
 
+// A plain Typst preview matches stored results to unlabeled chunks by position
+// (issue #136). Each result is only shown while its stored source still matches
+// the chunk's code, so this has to hold for every fence shape Calepin accepts:
+// otherwise correct output would vanish from the preview.
+#[test]
+fn plain_typst_preview_shows_results_only_for_unchanged_chunk_source() {
+    if !has_command("typst") || !has_command("python3") || !has_pdftotext() {
+        return;
+    }
+
+    let dir = typst_accessible_tempdir();
+    let paper = dir.path().join("paper.typ");
+    let original = concat!(
+        "#import \"/.calepin/calepin.typ\" as calepin\n",
+        "#show: calepin.document\n\n",
+        "```python\nprint(1000 + 11)\n```\n\n",
+        "```python\n#| echo: true\n\nprint(1000 + 12)\n```\n\n",
+        "```python\n\nprint(1000 + 13)\n```\n\n",
+        "```python\nprint(1000 + 14)\n\n```\n\n",
+        "- item\n  ```python\n  if True:\n      print(1000 + 15)\n  ```\n\n",
+        "```python\nprint(1000 + 16)\n```<named>\n\n",
+        "#calepin.chunk[```python\nprint(1000 + 17)\n```]\n\n",
+        "#calepin.results(\"chunk-2\")\n",
+    );
+    std::fs::write(&paper, original).unwrap();
+    let run = Command::new(calepin_bin())
+        .args(["compile", "paper.typ", "--quiet"])
+        .current_dir(dir.path())
+        .output()
+        .expect("failed to run calepin");
+    assert!(
+        run.status.success(),
+        "calepin compile failed (an indented fence must run dedented):\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let preview = || {
+        let out = Command::new("typst")
+            .args(["compile", "paper.typ", "preview.pdf"])
+            .current_dir(dir.path())
+            .output()
+            .expect("failed to run typst");
+        assert!(
+            out.status.success(),
+            "plain typst preview failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = Command::new("pdftotext")
+            .args(["preview.pdf", "-"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&text.stdout).into_owned()
+    };
+
+    // Unchanged document: every stored result still matches its chunk.
+    let text = preview();
+    for value in 1011..=1017 {
+        assert!(
+            text.contains(&value.to_string()),
+            "output {value} should show in an unchanged preview:\n{text}"
+        );
+    }
+
+    // Insert an unlabeled chunk after the first one without re-running.
+    let edited = original.replacen(
+        "```python\n#| echo: true",
+        "```python\nprint(1000 + 505)\n```\n\n```python\n#| echo: true",
+        1,
+    );
+    std::fs::write(&paper, edited).unwrap();
+    let text = preview();
+    assert!(
+        text.contains("1011"),
+        "chunk above the insertion keeps its output:\n{text}"
+    );
+    assert!(
+        text.contains("1016"),
+        "labeled chunk keeps its output:\n{text}"
+    );
+    assert!(
+        text.contains("1000 + 505"),
+        "inserted chunk shows its own source:\n{text}"
+    );
+    assert!(
+        !text.contains("1505"),
+        "inserted chunk has no output yet:\n{text}"
+    );
+    assert_eq!(
+        text.matches("1000 + 12").count(),
+        1,
+        "the shifted chunk's source shows once, not also in the new chunk's place:\n{text}"
+    );
+    for value in [1012, 1013, 1014, 1015, 1017] {
+        assert!(
+            !text.contains(&value.to_string()),
+            "shifted chunk must not show another chunk's output {value}:\n{text}"
+        );
+    }
+}
+
 #[test]
 fn notebook_root_and_execute_dir_are_independent() {
     if !has_command("typst") || !has_command("python3") || !has_pdftotext() {
@@ -833,11 +934,11 @@ Setup defaults integration test.
 
     let versioned = &results["chunks"]["versioned"];
     assert_eq!(versioned["engine"], "julia-1.2");
-    assert_eq!(versioned["source"], ".2\nx = 41\n");
+    assert_eq!(versioned["source"], ".2\nx = 41");
 
     let bare_versioned = &results["chunks"]["bare-versioned"];
     assert_eq!(bare_versioned["engine"], "julia-1.2");
-    assert_eq!(bare_versioned["source"], ".2\nx = 42\n");
+    assert_eq!(bare_versioned["source"], ".2\nx = 42");
 }
 
 #[test]

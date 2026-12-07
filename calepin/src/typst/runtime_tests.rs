@@ -36,7 +36,7 @@ fn typst_query_with_inputs(root: &Path, input: &Path, selector: &str, inputs: &[
     String::from_utf8(output.stdout).unwrap()
 }
 
-fn typst_compile(root: &Path, input: &Path, output: &Path, args: &[&str]) {
+fn typst_compile_command(root: &Path, input: &Path, output: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("typst");
     command
         .arg("compile")
@@ -47,7 +47,22 @@ fn typst_compile(root: &Path, input: &Path, output: &Path, args: &[&str]) {
     for arg in args {
         command.arg(arg);
     }
-    let output = command.output().unwrap();
+    // A fixture that hands Typst Calepin's results stands in for Calepin's own
+    // render pass, and Calepin always says so with `calepin-mode`. Without it
+    // the runtime takes the run for a plain Typst preview, which checks stored
+    // results against the chunk's current source (#136).
+    let emulates_calepin = args.iter().any(|arg| arg.starts_with("calepin-results="));
+    let names_mode = args.iter().any(|arg| arg.starts_with("calepin-mode="));
+    if emulates_calepin && !names_mode {
+        command.args(["--input", "calepin-mode=render"]);
+    }
+    command
+}
+
+fn typst_compile(root: &Path, input: &Path, output: &Path, args: &[&str]) {
+    let output = typst_compile_command(root, input, output, args)
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -1758,7 +1773,11 @@ print("VISIBLE_CODE_12345")
 }
 
 #[test]
-fn typst_compile_echo_uses_canonical_source_and_supports_legacy_results() {
+// Typst ends a fence's language tag at a dot, so a plain ```julia-1.2 fence
+// reaches the runtime as `julia-1` with `.2` as its first line. The echo shows
+// the chunk's own code without that line, whether or not the stored result
+// carries a `source`.
+fn typst_compile_echo_drops_dotted_engine_suffix_line() {
     skip_if_no_typst!();
     if Command::new("pdftotext").arg("-v").output().is_err() {
         return;
@@ -1801,7 +1820,7 @@ fn typst_compile_echo_uses_canonical_source_and_supports_legacy_results() {
 
 #calepin.chunk("julia-1", label: "canonical", results: "hide")[```
 .2
-println("UNCANONICAL_SOURCE_12345")
+println("CANONICAL_SOURCE_12345")
 ```]
 
 #calepin.chunk("julia-1", label: "legacy", results: "hide")[```
@@ -1820,10 +1839,6 @@ println("LEGACY_SOURCE_12345")
     );
     let extracted = pdf_text(&output);
     assert!(extracted.contains("CANONICAL_SOURCE_12345"), "{extracted}");
-    assert!(
-        !extracted.contains("UNCANONICAL_SOURCE_12345"),
-        "{extracted}"
-    );
     assert!(extracted.contains("LEGACY_SOURCE_12345"), "{extracted}");
     assert!(
         !extracted.lines().any(|line| line.trim() == ".2"),
@@ -2660,20 +2675,17 @@ fn typst_compile_output(
     output: &Path,
     args: &[&str],
 ) -> std::process::Output {
-    let mut command = Command::new("typst");
-    command
-        .arg("compile")
-        .arg(input)
-        .arg(output)
-        .arg("--root")
-        .arg(root);
-    for arg in args {
-        command.arg(arg);
-    }
-    command.output().unwrap()
+    typst_compile_command(root, input, output, args)
+        .output()
+        .unwrap()
 }
 
+/// Stored result for a chunk whose code is `STREAM_FIXTURE_SOURCE`. A plain
+/// Typst preview only shows a result whose stored source matches the chunk.
+const STREAM_FIXTURE_SOURCE: &str = r#"print("not executed by Typst")"#;
+
 fn write_stream_results_at(path: &Path, input: &str, label: &str, text: &str) {
+    let source = serde_json::to_string(STREAM_FIXTURE_SOURCE).unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(
         path,
@@ -2686,6 +2698,7 @@ fn write_stream_results_at(path: &Path, input: &str, label: &str, text: &str) {
     "{label}": {{
       "label": "{label}",
       "engine": "python",
+      "source": {source},
       "status": "ok",
       "items": [
         {{ "type": "stream", "name": "stdout", "text": "{text}" }}
@@ -2804,7 +2817,7 @@ fn typst_compile_sys_inputs_override_active_notebook() {
         &input,
         r##"#import "/.calepin/calepin.typ" as calepin
 
-#calepin.chunk("python", label: "greeting", echo: false)[`pass`]
+#calepin.chunk("python", label: "greeting", echo: false)[`print("not executed by Typst")`]
 "##,
     )
     .unwrap();
@@ -4201,9 +4214,10 @@ fn compile_segmented(label_options: &str, chunk_args: &str) -> String {
             r##"#import "/.calepin/calepin.typ" as calepin
 #show: calepin.document
 
-#calepin.chunk("python", label: "segments"{chunk_args})[`
-pass
-`]
+#calepin.chunk("python", label: "segments"{chunk_args})[```python
+SEGONE_12345
+SEGTWO_12345
+```]
 "##
         ),
     )
@@ -4357,9 +4371,11 @@ fn typst_compile_echoes_whole_source_when_segments_do_not_cover_it() {
         r##"#import "/.calepin/calepin.typ" as calepin
 #show: calepin.document
 
-#calepin.chunk("python", label: "segments")[`
-pass
-`]
+#calepin.chunk("python", label: "segments")[```python
+SEGONE_12345
+SEGTWO_12345
+SEGTHREE_12345
+```]
 "##,
     )
     .unwrap();

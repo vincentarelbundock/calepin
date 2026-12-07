@@ -131,6 +131,7 @@ fn rewrite_source(source: &str, runtime_import: &str) -> RewriteResult {
                     segments: vec![segment.to_string()],
                     in_calepin_chunk: parse_state.in_calepin_chunk(),
                     opening_prefix: String::new(),
+                    header_label: None,
                 });
                 continue;
             }
@@ -156,6 +157,7 @@ fn rewrite_source(source: &str, runtime_import: &str) -> RewriteResult {
                         segments: vec![format!("{opening}{newline}")],
                         in_calepin_chunk: true,
                         opening_prefix: rewritten[..offset].to_string(),
+                        header_label: None,
                     });
                     continue;
                 }
@@ -356,6 +358,10 @@ struct RawBlock {
     segments: Vec<String>,
     in_calepin_chunk: bool,
     opening_prefix: String,
+    /// A trailing fence label (` ```<fig-x>`) moved into the chunk's `#|`
+    /// header by the rewrite. Kept apart from `segments` so it cannot take part
+    /// in dedenting the fence's own lines.
+    header_label: Option<String>,
 }
 
 impl RawBlock {
@@ -674,10 +680,7 @@ fn rewrite_trailing_fence_label(block: &mut RawBlock, rewrite_plain_labels: bool
     );
     let last_index = block.segments.len() - 1;
     block.segments[last_index] = closing;
-
-    block
-        .segments
-        .insert(1, format!("#| label: {}\n", qmd_string_literal(&label)));
+    block.header_label = Some(label);
     true
 }
 
@@ -725,12 +728,69 @@ fn raw_block_closing_suffix(block: &RawBlock) -> String {
     format!("{}{}", closing_fence_tail(line, block.fence_len), newline)
 }
 
+/// The text Typst itself gives this fence as `raw.text`, so that the staged
+/// source, the executed code, and a plain `typst compile` of the original file
+/// all agree on what a chunk contains. This mirrors Typst's blocky-raw rules: a
+/// whitespace-only first line (after the language tag) and closing line are
+/// dropped, a non-empty first line loses one leading space and is not
+/// dedented, the remaining lines lose the smallest indentation among their
+/// non-blank lines and the closing fence's own line, and lines are joined
+/// with `\n` and no trailing newline.
 fn raw_block_code(block: &RawBlock) -> String {
-    if block.segments.len() > 2 {
-        block.segments[1..block.segments.len() - 1].concat()
-    } else {
-        String::new()
+    let code = typst_raw_text(block);
+    match &block.header_label {
+        Some(label) => {
+            let header = format!("#| label: {}", qmd_string_literal(label));
+            if code.is_empty() {
+                header
+            } else {
+                format!("{header}\n{code}")
+            }
+        }
+        None => code,
     }
+}
+
+fn typst_raw_text(block: &RawBlock) -> String {
+    fn line_of(segment: &str) -> &str {
+        let line = segment.strip_suffix('\n').unwrap_or(segment);
+        line.strip_suffix('\r').unwrap_or(line)
+    }
+    fn indent(line: &str) -> usize {
+        line.chars().take_while(|c| c.is_whitespace()).count()
+    }
+    if block.segments.len() < 2 {
+        return String::new();
+    }
+    let opening = line_of(&block.segments[0]).trim_start();
+    let after_tag = opening[block.fence_len.min(opening.len())..].trim_start();
+    let first = after_tag
+        .find(char::is_whitespace)
+        .map_or("", |end| &after_tag[end..]);
+    let inner: Vec<&str> = block.segments[1..block.segments.len() - 1]
+        .iter()
+        .map(|segment| line_of(segment))
+        .collect();
+    let closing = line_of(block.segments.last().expect("at least two segments"));
+    let closing_indent = closing.len() - closing.trim_start().len();
+    let closing_indent = closing[..closing_indent].chars().count();
+    let dedent = inner
+        .iter()
+        .filter(|line| !line.chars().all(char::is_whitespace))
+        .map(|line| indent(line))
+        .chain(std::iter::once(closing_indent))
+        .min()
+        .unwrap_or(0);
+
+    let mut lines: Vec<&str> = Vec::with_capacity(inner.len() + 1);
+    if !first.chars().all(char::is_whitespace) {
+        lines.push(first.strip_prefix(' ').unwrap_or(first));
+    }
+    for line in inner {
+        let offset: usize = line.chars().take(dedent).map(char::len_utf8).sum();
+        lines.push(&line[offset..]);
+    }
+    lines.join("\n")
 }
 
 fn raw_block_label_metadata(block: &RawBlock, had_trailing_label: bool) -> String {
@@ -1335,7 +1395,7 @@ print("comment")
 
         assert_eq!(
             rewritten,
-            "#calepin_runtime._fenced-chunk(\"julia-1.2\", raw(\"println(1)\\n\", block: true, lang: \"julia-1.2\"))\n"
+            "#calepin_runtime._fenced-chunk(\"julia-1.2\", raw(\"println(1)\", block: true, lang: \"julia-1.2\"))\n"
         );
     }
 
@@ -1345,7 +1405,7 @@ print("comment")
         let rewritten = rewrite_calepin_imports(source);
         assert_eq!(
             rewritten,
-            "#calepin_runtime._fenced-chunk(\"r\", raw(\"#| label: \\\"fig-plot\\\"\\nplot(1)\\n\", block: true, lang: \"r\"))\n"
+            "#calepin_runtime._fenced-chunk(\"r\", raw(\"#| label: \\\"fig-plot\\\"\\nplot(1)\", block: true, lang: \"r\"))\n"
         );
     }
 
@@ -1355,7 +1415,7 @@ print("comment")
         let rewritten = rewrite_calepin_imports(source);
         assert_eq!(
             rewritten,
-            "#calepin_runtime._fenced-chunk(\"r\", raw(\"#| label: \\\"plot\\\"\\nplot(1)\\n\", block: true, lang: \"r\"))\n```typ\n#strong[x]\n```<fig-typ>\n"
+            "#calepin_runtime._fenced-chunk(\"r\", raw(\"#| label: \\\"plot\\\"\\nplot(1)\", block: true, lang: \"r\"))\n```typ\n#strong[x]\n```<fig-typ>\n"
         );
     }
 
@@ -1378,7 +1438,7 @@ print("comment")
         let rewritten = rewrite_calepin_imports(source);
         assert_eq!(
             rewritten,
-            "Before\n#calepin_runtime._fenced-chunk(\"python\", raw(\"print(\\\"x\\\")\\n\", block: true, lang: \"python\"))\nAfter\n"
+            "Before\n#calepin_runtime._fenced-chunk(\"python\", raw(\"print(\\\"x\\\")\", block: true, lang: \"python\"))\nAfter\n"
         );
     }
 
@@ -1426,7 +1486,7 @@ print("comment")
 
         assert_eq!(
             rewritten,
-            "#calepin.chunk()[\n#raw(\".2\\nprintln(1)\\n\", block: true, lang: \"julia-1.2\")\n]\n"
+            "#calepin.chunk()[\n#raw(\".2\\nprintln(1)\", block: true, lang: \"julia-1.2\")\n]\n"
         );
     }
 
@@ -1437,7 +1497,7 @@ print("comment")
 
         assert_eq!(
             rewritten,
-            "#calepin.chunk(label: \"versioned\")[#raw(\".2\\nprintln(1)\\n\", block: true, lang: \"julia-1.2\")]\n"
+            "#calepin.chunk(label: \"versioned\")[#raw(\".2\\nprintln(1)\", block: true, lang: \"julia-1.2\")]\n"
         );
     }
 
@@ -1448,7 +1508,7 @@ print("comment")
         let rewritten = rewrite_calepin_imports(source);
         assert_eq!(
             rewritten,
-            "#python_figure()[```python\nplot()\n```]\n\n#calepin_runtime._fenced-chunk(\"python\", raw(\"print(\\\"after\\\")\\n\", block: true, lang: \"python\"))\n"
+            "#python_figure()[```python\nplot()\n```]\n\n#calepin_runtime._fenced-chunk(\"python\", raw(\"print(\\\"after\\\")\", block: true, lang: \"python\"))\n"
         );
     }
 
