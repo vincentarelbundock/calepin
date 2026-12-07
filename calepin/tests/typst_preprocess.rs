@@ -297,6 +297,70 @@ fn plain_typst_preview_tolerates_chunk_added_after_last_run() {
     );
 }
 
+// Output written for a terminal (colour codes, a `\r` progress line) reaches
+// the document as the text a terminal would show: HTML cannot hold the escape
+// character at all, and PDF would show the codes as junk (issue #137).
+#[test]
+fn terminal_control_in_output_renders_as_plain_text() {
+    if !has_command("typst") || !has_command("python3") || !has_pdftotext() {
+        return;
+    }
+
+    let dir = typst_accessible_tempdir();
+    std::fs::write(
+        dir.path().join("paper.typ"),
+        concat!(
+            "#import \"/.calepin/calepin.typ\" as calepin\n",
+            "#show: calepin.document\n",
+            "#set document(title: [Escapes])\n\n",
+            "```python\n",
+            "#| echo: false\n",
+            "GREEN, BOLD, RED, RESET = \"\\033[92m\", \"\\033[1m\", \"\\033[91m\", \"\\033[0m\"\n",
+            "print(f\"{GREEN}Success:{RESET} Operation completed.\")\n",
+            "print(f\"{BOLD}{RED}Error:{RESET} Something went wrong.\")\n",
+            "print(\"loading  10%\\rloading 100%\")\n",
+            "```\n",
+        ),
+    )
+    .unwrap();
+
+    for output in ["paper.html", "paper.pdf"] {
+        let run = Command::new(calepin_bin())
+            .args(["compile", "paper.typ", output, "--quiet"])
+            .current_dir(dir.path())
+            .output()
+            .expect("failed to run calepin");
+        assert!(
+            run.status.success(),
+            "calepin compile to {output} failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    let html = std::fs::read_to_string(dir.path().join("paper.html")).unwrap();
+    let pdf = Command::new("pdftotext")
+        .args(["paper.pdf", "-"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let pdf = String::from_utf8_lossy(&pdf.stdout).into_owned();
+    for (format, text) in [("HTML", &html), ("PDF", &pdf)] {
+        assert!(
+            text.contains("Success: Operation completed.")
+                && text.contains("Error: Something went wrong.")
+                && text.contains("loading 100%"),
+            "{format} should show the printed words:\n{text}"
+        );
+        assert!(
+            !text.contains('\u{1b}')
+                && !text.contains("[92m")
+                && !text.contains("[0m")
+                && !text.contains("loading  10%"),
+            "{format} should not show terminal control:\n{text}"
+        );
+    }
+}
+
 // A plain Typst preview matches stored results to unlabeled chunks by position
 // (issue #136). Each result is only shown while its stored source still matches
 // the chunk's code, so this has to hold for every fence shape Calepin accepts:

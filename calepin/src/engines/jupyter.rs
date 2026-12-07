@@ -143,9 +143,6 @@ def _get_kernel(kernel_name, timeout):
             raise
     return _managers[actual]
 
-def _strip_ansi(text):
-    return re.sub(r'\x1b\[[0-9;]*[mGKH]', '', text)
-
 def _image_mime_for_format(fig_format):
     return {
         "png": "image/png",
@@ -235,7 +232,9 @@ def _execute(kc, code, fig_path, fig_format, width, height, dpi, sentinel, timeo
 
         elif mtype == "error":
             tb_lines = content.get("traceback", [content.get("evalue", "error")])
-            tb = _strip_ansi("\n".join(tb_lines))
+            # Kernels colour tracebacks; Calepin strips terminal control
+            # from every engine's output on the Rust side.
+            tb = "\n".join(tb_lines)
             parts.append(f"{sentinel}_ERROR:{tb}")
 
         elif mtype == "status" and content.get("execution_state") == "idle":

@@ -604,6 +604,13 @@ fn chunk_result_document(
     }
 }
 
+fn terminal_text(text: String) -> String {
+    match crate::engines::terminal::plain_text(&text) {
+        std::borrow::Cow::Borrowed(_) => text,
+        std::borrow::Cow::Owned(cleaned) => cleaned,
+    }
+}
+
 fn normalize_engine_results(
     chunk: &ChunkSpec,
     figures_dir: &Path,
@@ -642,6 +649,16 @@ where
 {
     fn normalize(mut self, engine_results: Vec<EngineResult>) -> Result<Vec<ResultItem>> {
         for result in engine_results {
+            // Whatever an engine prints was written for a terminal; the
+            // document gets the text a terminal would show, without control
+            // sequences that PDF shows as junk and HTML cannot hold (#137).
+            let result = match result {
+                EngineResult::Output(text) => EngineResult::Output(terminal_text(text)),
+                EngineResult::Warning(text) => EngineResult::Warning(terminal_text(text)),
+                EngineResult::Message(text) => EngineResult::Message(terminal_text(text)),
+                EngineResult::Error(text) => EngineResult::Error(terminal_text(text)),
+                other => other,
+            };
             match result {
                 EngineResult::Source(lines) => self.push_source(lines),
                 EngineResult::Unavailable(_) => {}
