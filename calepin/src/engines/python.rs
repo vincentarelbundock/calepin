@@ -157,6 +157,16 @@ while True:
 
         with warnings.catch_warnings(record=True) as warn_records:
             warnings.simplefilter("always")
+            # Calepin shows the figure itself, so Agg's complaint that it
+            # cannot is noise. The override below misses a chunk that loads
+            # pyplot and then calls show(). The two messages are matplotlib's
+            # own, current and before 3.6, matched closely so that no other
+            # warning is lost.
+            for _message in (
+                r"FigureCanvas\w* is non-interactive, and thus cannot be shown",
+                r"Matplotlib is currently using .*, which is a non-GUI backend, so cannot show the figure",
+            ):
+                warnings.filterwarnings("ignore", message=_message, category=UserWarning)
             if "matplotlib.pyplot" in sys.modules:
                 sys.modules["matplotlib.pyplot"].show = lambda *a, **k: None
 
@@ -480,21 +490,112 @@ mod tests {
         assert!(!std::path::Path::new(&fig_path).exists());
     }
 
+    /// Writes a minimal `matplotlib` package and returns the directory to put
+    /// on `sys.path`. It makes the import possible whether or not the real one
+    /// is installed, and its `show()` always warns, which the real one does
+    /// only where a display is available.
+    fn write_stand_in_matplotlib(site: &Path) -> String {
+        let package = site.join("matplotlib");
+        std::fs::create_dir(&package).unwrap();
+        std::fs::write(package.join("__init__.py"), "").unwrap();
+        std::fs::write(package.join("figure.py"), "class Figure: pass\n").unwrap();
+        std::fs::write(
+            package.join("pyplot.py"),
+            r#"import warnings
+import matplotlib.figure
+
+def show():
+    warnings.warn("FigureCanvasAgg is non-interactive, and thus cannot be shown")
+
+def get_fignums():
+    return []
+
+def close(which=None):
+    pass
+"#,
+        )
+        .unwrap();
+        site.to_string_lossy().replace('\\', "/")
+    }
+
+    #[test]
+    fn python_session_silences_show_in_the_chunk_that_loads_pyplot() {
+        if !command_available("python3") {
+            return;
+        }
+
+        for chunk in [
+            "import matplotlib.pyplot as plt\nplt.show()\nprint('shown')",
+            "def draw():\n    import matplotlib.pyplot as plt\n    plt.show()\ndraw()\nprint('shown')",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let site = write_stand_in_matplotlib(dir.path());
+            let mut session = session();
+            let setup = format!("import sys\nsys.path.insert(0, {site:?})");
+            let _ = session.capture(&setup, "", 6.0, 3.708, 150.0).unwrap();
+
+            let raw = session.capture(chunk, "", 6.0, 3.708, 150.0).unwrap();
+
+            assert!(raw.contains("_OUTPUT:shown"), "{raw}");
+            assert!(!raw.contains("_WARNING:"), "{raw}");
+        }
+    }
+
+    #[test]
+    fn python_session_keeps_a_show_callback_set_by_the_chunk() {
+        if !command_available("python3") {
+            return;
+        }
+
+        for chunk in [
+            "import matplotlib.pyplot as plt\nplt.show = lambda: print('custom show')\nplt.show()",
+            "if True:\n    import matplotlib.pyplot as plt\n    plt.show = lambda: print('custom show')\nplt.show()",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let site = write_stand_in_matplotlib(dir.path());
+            let mut session = session();
+            let setup = format!("import sys\nsys.path.insert(0, {site:?})");
+            let _ = session.capture(&setup, "", 6.0, 3.708, 150.0).unwrap();
+
+            // Once loading pyplot, once with it already loaded.
+            for _ in 0..2 {
+                let raw = session.capture(chunk, "", 6.0, 3.708, 150.0).unwrap();
+                assert!(raw.contains("_OUTPUT:custom show"), "{raw}");
+            }
+        }
+    }
+
+    #[test]
+    fn python_session_keeps_warnings_that_resemble_matplotlibs() {
+        if !command_available("python3") {
+            return;
+        }
+
+        let mut session = session();
+        let raw = session
+            .capture(
+                "import warnings\nwarnings.warn('Non-interactive preview cannot be shown')",
+                "",
+                6.0,
+                3.708,
+                150.0,
+            )
+            .unwrap();
+
+        assert!(
+            raw.contains("_WARNING:Non-interactive preview cannot be shown"),
+            "{raw}"
+        );
+    }
+
     #[test]
     fn python_session_does_not_import_matplotlib_on_its_own() {
         if !command_available("python3") {
             return;
         }
 
-        // A stand-in package makes the import possible (and visible) whether
-        // or not matplotlib is installed for this interpreter.
         let dir = tempfile::tempdir().unwrap();
-        let package = dir.path().join("matplotlib");
-        std::fs::create_dir(&package).unwrap();
-        for module in ["__init__.py", "figure.py", "pyplot.py"] {
-            std::fs::write(package.join(module), "class Figure: pass\n").unwrap();
-        }
-        let site = dir.path().to_string_lossy().replace('\\', "/");
+        let site = write_stand_in_matplotlib(dir.path());
         let fig_path = dir.path().join("fig.svg");
         let fig_path = fig_path.to_string_lossy().replace('\\', "/");
         let mut session = session();
