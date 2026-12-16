@@ -300,6 +300,71 @@ fn plain_typst_preview_tolerates_chunk_added_after_last_run() {
 // Output written for a terminal (colour codes, a `\r` progress line) reaches
 // the document as the text a terminal would show: HTML cannot hold the escape
 // character at all, and PDF would show the codes as junk (issue #137).
+/// Typst can only replace a fence from inside the styles it gives code. The
+/// output of the chunk must still take the style of the text around it: the
+/// document's font, size, and language rather than small English monospace.
+#[test]
+fn fenced_chunk_output_takes_the_surrounding_text_style() {
+    if !has_command("typst") || !has_command("python3") || !has_pdftotext() {
+        return;
+    }
+
+    let dir = typst_accessible_tempdir();
+    let chunk = |name: &str| {
+        format!(
+            r#"```python
+#| results: typst
+#| echo: false
+print('#context [{name}: #text.size #text.lang #par.justify #(text.font == "new computer modern")]')
+```
+"#
+        )
+    };
+    std::fs::write(dir.path().join("part.typ"), chunk("included")).unwrap();
+    // The style is set after the document rule, where it is usually written.
+    std::fs::write(
+        dir.path().join("paper.typ"),
+        format!(
+            "#import \".calepin/calepin.typ\" as calepin\n#show: calepin.document\n\
+             #set text(font: \"New Computer Modern\", size: 13pt, lang: \"fr\")\n\
+             #set par(justify: true)\n\n{}\n#include \"part.typ\"\n",
+            chunk("direct")
+        ),
+    )
+    .unwrap();
+
+    let run = |program: &Path, args: &[&str]| {
+        let output = Command::new(program)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?} failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    run(
+        calepin_bin(),
+        &["compile", "paper.typ", "compiled.pdf", "--quiet"],
+    );
+    // What an editor preview does: Typst alone, reading the stored results.
+    run(
+        Path::new("typst"),
+        &["compile", "--root", ".", "paper.typ", "preview.pdf"],
+    );
+
+    for pdf in ["compiled.pdf", "preview.pdf"] {
+        let text = run(Path::new("pdftotext"), &[pdf, "-"]);
+        for name in ["direct", "included"] {
+            let expected = format!("{name}: 13pt fr true true");
+            assert!(text.contains(&expected), "{pdf}: {text}");
+        }
+    }
+}
+
 #[test]
 fn terminal_control_in_output_renders_as_plain_text() {
     if !has_command("typst") || !has_command("python3") || !has_pdftotext() {

@@ -235,7 +235,7 @@ fn typst_string_array(values: &[String]) -> String {
 fn raw_show_rule(lang: &str) -> String {
     let lang = typst_string(lang);
     format!(
-        "#show raw.where(block: true, lang: {lang}, theme: auto): it => if {RUNTIME_NS}._disable-raw-chunk-transforms.get() {{ {RUNTIME_NS}._html-themed-raw-block(it) }} else {{ {RUNTIME_NS}._fenced-chunk({lang}, it) }}\n"
+        "#show raw.where(block: true, lang: {lang}, theme: auto): it => if {RUNTIME_NS}._disable-raw-chunk-transforms.get() {{ {RUNTIME_NS}._html-themed-raw-block(it) }} else {{ {RUNTIME_NS}._outside-raw(() => {RUNTIME_NS}._fenced-chunk({lang}, it)) }}\n"
     )
 }
 
@@ -267,7 +267,7 @@ fn html_raw_show_rule() -> String {
     it.lang,
     {RUNTIME_NS}._resolve-options(it.lang, {RUNTIME_NS}._call-defaults).at("fenced-chunks"),
   ) {{
-    {RUNTIME_NS}._fenced-chunk(it.lang, it)
+    {RUNTIME_NS}._outside-raw(() => {RUNTIME_NS}._fenced-chunk(it.lang, it))
   }} else {{
     {RUNTIME_NS}._html-themed-raw-block(it)
   }}

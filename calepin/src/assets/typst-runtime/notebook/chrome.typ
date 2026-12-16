@@ -1,5 +1,5 @@
 #import "chunk.typ": _fenced-chunk
-#import "chunk-support.typ": _disable-raw-chunk-transforms
+#import "chunk-support.typ": _disable-raw-chunk-transforms, _outside-raw
 #import "code.typ": _html-themed-raw-block, _output-chrome, code-block
 
 // Default paged styling for the labeled chunk carriers emitted by `code.typ`.
@@ -57,7 +57,7 @@
     if _disable-raw-chunk-transforms.get() {
       _html-themed-raw-block(it)
     } else if it.lang != none {
-      _fenced-chunk(none, it.lang, it)
+      _outside-raw(() => _fenced-chunk(none, it.lang, it))
     } else {
       _html-themed-raw-block(it)
     }

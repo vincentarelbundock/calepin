@@ -11,6 +11,66 @@
   rendered
 }
 
+// A `raw` show rule can only replace a fence from inside the styles Typst gives
+// code: monospace at 0.8em, in English, unhyphenated and unjustified. A chunk's
+// output is not code, so it must not inherit them, but nothing inside the rule
+// can ask what the style outside was. `_recording-style` therefore records it
+// as the document goes by, and `_outside-raw` puts it back.
+#let _surrounding-style = state("calepin-surrounding-style", none)
+
+#let _record-style = context _surrounding-style.update((
+  text: (
+    font: text.font,
+    size: text.size,
+    lang: text.lang,
+    hyphenate: text.hyphenate,
+    overhang: text.overhang,
+    cjk-latin-spacing: text.cjk-latin-spacing,
+  ),
+  par: (justify: par.justify),
+))
+
+#let _sequence = [#metadata(none)#metadata(none)].func()
+#let _styled = text(size: 1em)[].func()
+
+// Everything after a top-level `#set` or `#show` is one styled element, the last
+// child of what came before it. Following that chain finds each point where the
+// document's own style changes. Styles set inside a nested block are not
+// recorded; a fence there gets the style around the block.
+#let _record-changes(body) = {
+  if body.has("label") {
+    body
+  } else if body.func() == _sequence and body.children.len() > 0 {
+    body.children.slice(0, -1).sum(default: []) + _record-changes(body.children.last())
+  } else if body.func() == _styled {
+    _styled(_record-style + _record-changes(body.child), body.styles)
+  } else {
+    body
+  }
+}
+
+#let _recording-style(body) = _record-style + _record-changes(body)
+
+// Render `body()`, the replacement for a fence, in the style around the fence.
+// Needs context, which a show rule provides.
+#let _outside-raw(body) = {
+  let style = _surrounding-style.get()
+  if style == none {
+    return body()
+  }
+  set text(..style.text)
+  set par(..style.par)
+  // The parts of a chunk that are code keep the reduced size they had.
+  show selector.or(
+    <calepin-input>,
+    <calepin-output>,
+    <calepin-result>,
+    <calepin-warning>,
+    <calepin-error>,
+  ): set text(size: 0.8em)
+  body()
+}
+
 // Deferred output. A chunk stashes its resolved render options here keyed by
 // label, so a `#calepin.results(label)` call placed elsewhere can render the
 // same output with identical settings. Read with `.final()` so the lookup works
