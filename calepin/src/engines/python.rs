@@ -44,9 +44,14 @@ const PYTHON_BOOTSTRAP_TEMPLATE: &str = r#"
 import sys, io, os, json, tempfile, traceback
 
 # Force non-interactive matplotlib backend before any user code can import it.
-# The env var is checked by matplotlib on first import -- no import needed here,
-# so there's zero startup cost when no chunks use matplotlib.
+# The env var is checked by matplotlib on first import -- no import needed here.
 os.environ["MPLBACKEND"] = "Agg"
+
+def _calepin_matplotlib_in_use():
+    # No figure can exist until something has loaded this module; pyplot and
+    # everything that plots through it do. Importing matplotlib ourselves just
+    # to look for figures would slow down every document that never plots.
+    return "matplotlib.figure" in sys.modules
 
 # Shared globals dict gives notebook-style variable persistence across chunks.
 # Note: objects accumulate here for the lifetime of the subprocess (by design).
@@ -121,7 +126,7 @@ while True:
         last_expr_result = None
 
         def _calepin_is_matplotlib_figure(value):
-            if not fig_path:
+            if not fig_path or not _calepin_matplotlib_in_use():
                 return False
             try:
                 from matplotlib.figure import Figure
@@ -244,45 +249,45 @@ while True:
 
     warns_list = [str(x.message) for x in warn_records]
 
-    # Check for matplotlib figures. The import is a no-op if matplotlib is
-    # already loaded (cached in sys.modules), and a cheap ImportError if not
-    # installed. Figures are only saved when fig_path is set (i.e. not a
-    # table chunk), but every open figure is always closed below -- a plot
+    # Check for matplotlib figures, but only once the document has loaded
+    # matplotlib itself. Figures are only saved when fig_path is set (i.e. not
+    # a table chunk), but every open figure is always closed below -- a plot
     # left open in a `tbl-*` chunk must not leak into the next chunk that
     # does have a figure path.
     # bbox_inches="tight" recomputes layout, so set_size_inches after user
     # code is fine even if user called tight_layout().
     has_plot = False
-    try:
-        import matplotlib.pyplot as plt
-        if fig_path:
-            figs = []
-            seen_figs = set()
-            if _calepin_is_matplotlib_figure(last_expr_result):
-                figs.append(last_expr_result)
-                seen_figs.add(id(last_expr_result))
-            for num in plt.get_fignums():
-                fig = plt.figure(num) if hasattr(plt, "figure") else plt.gcf()
-                if id(fig) not in seen_figs:
-                    figs.append(fig)
-                    seen_figs.add(id(fig))
-            for index, fig in enumerate(figs, start=1):
-                fig.set_size_inches(width, height)
-                path = _calepin_plot_path(fig_path, index)
-                saved_plot = False
-                try:
-                    fig.savefig(path, dpi=dpi, bbox_inches="tight")
-                    saved_plot = True
-                except Exception as save_err:
-                    parts.append(f"{sentinel}_WARNING:Failed to save figure: {save_err}")
-                if saved_plot and os.path.exists(path) and os.path.getsize(path) > 0:
-                    has_plot = True
-                    parts.append(f"{sentinel}_PLOT:{path}")
-        plt.close("all")
-    except ImportError:
-        pass
-    except Exception as plot_err:
-        parts.append(f"{sentinel}_WARNING:Failed to capture figure: {plot_err}")
+    if _calepin_matplotlib_in_use():
+        try:
+            import matplotlib.pyplot as plt
+            if fig_path:
+                figs = []
+                seen_figs = set()
+                if _calepin_is_matplotlib_figure(last_expr_result):
+                    figs.append(last_expr_result)
+                    seen_figs.add(id(last_expr_result))
+                for num in plt.get_fignums():
+                    fig = plt.figure(num) if hasattr(plt, "figure") else plt.gcf()
+                    if id(fig) not in seen_figs:
+                        figs.append(fig)
+                        seen_figs.add(id(fig))
+                for index, fig in enumerate(figs, start=1):
+                    fig.set_size_inches(width, height)
+                    path = _calepin_plot_path(fig_path, index)
+                    saved_plot = False
+                    try:
+                        fig.savefig(path, dpi=dpi, bbox_inches="tight")
+                        saved_plot = True
+                    except Exception as save_err:
+                        parts.append(f"{sentinel}_WARNING:Failed to save figure: {save_err}")
+                    if saved_plot and os.path.exists(path) and os.path.getsize(path) > 0:
+                        has_plot = True
+                        parts.append(f"{sentinel}_PLOT:{path}")
+            plt.close("all")
+        except ImportError:
+            pass
+        except Exception as plot_err:
+            parts.append(f"{sentinel}_WARNING:Failed to capture figure: {plot_err}")
 
     if err:
         parts.append(f"{sentinel}_ERROR:{err}")
@@ -473,6 +478,49 @@ mod tests {
         assert!(raw.contains("_OUTPUT:table chunk done"), "{raw}");
         assert!(!raw.contains("_PLOT:"), "{raw}");
         assert!(!std::path::Path::new(&fig_path).exists());
+    }
+
+    #[test]
+    fn python_session_does_not_import_matplotlib_on_its_own() {
+        if !command_available("python3") {
+            return;
+        }
+
+        // A stand-in package makes the import possible (and visible) whether
+        // or not matplotlib is installed for this interpreter.
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("matplotlib");
+        std::fs::create_dir(&package).unwrap();
+        for module in ["__init__.py", "figure.py", "pyplot.py"] {
+            std::fs::write(package.join(module), "class Figure: pass\n").unwrap();
+        }
+        let site = dir.path().to_string_lossy().replace('\\', "/");
+        let fig_path = dir.path().join("fig.svg");
+        let fig_path = fig_path.to_string_lossy().replace('\\', "/");
+        let mut session = session();
+
+        // The trailing expression also goes through the check for a figure
+        // returned as the chunk's value.
+        let _ = session
+            .capture(
+                &format!("import sys\nsys.path.insert(0, {site:?})\n1 + 1"),
+                &fig_path,
+                6.0,
+                3.708,
+                150.0,
+            )
+            .unwrap();
+        let raw = session
+            .capture(
+                "print('loaded:', 'matplotlib' in sys.modules)",
+                &fig_path,
+                6.0,
+                3.708,
+                150.0,
+            )
+            .unwrap();
+
+        assert!(raw.contains("_OUTPUT:loaded: False"), "{raw}");
     }
 
     #[test]
