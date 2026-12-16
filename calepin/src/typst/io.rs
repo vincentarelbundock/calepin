@@ -14,8 +14,24 @@ pub(crate) fn ensure_parent(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Write a generated file unless it already has these contents.
+///
+/// The write is atomic but not flushed to disk. Calepin writes many small files
+/// per compile, and an fsync for each dominated the run time of small
+/// documents. The cost is that a power loss can leave the file empty or
+/// zero-filled, so use this only for files that every run rewrites or checks.
+/// Anything the cache trusts unread needs [`write_durably_if_changed`].
 pub(crate) fn write_if_changed(path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
-    let bytes = bytes.as_ref();
+    write_changed(path, bytes.as_ref(), false)
+}
+
+/// Like [`write_if_changed`], but the contents reach the disk before the file
+/// appears under its name, so a power loss cannot leave a damaged one behind.
+pub(crate) fn write_durably_if_changed(path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
+    write_changed(path, bytes.as_ref(), true)
+}
+
+fn write_changed(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
     ensure_parent(path)?;
 
     match std::fs::read(path) {
@@ -27,7 +43,7 @@ pub(crate) fn write_if_changed(path: &Path, bytes: impl AsRef<[u8]>) -> Result<(
         }
     }
 
-    atomic_write(path, bytes)
+    atomic_write(path, bytes, durable)
 }
 
 /// Prefix for the temporary file `atomic_write` renames onto `path`: the
@@ -62,15 +78,8 @@ fn temp_file_prefix(path: &Path) -> String {
 
 /// Write to a temporary file and rename it onto `path`, so a reader (Typst, a
 /// file watcher) sees either the old contents or the new ones, never a partial
-/// file.
-///
-/// The file is deliberately not fsynced. Everything written here is
-/// regenerable, and a compile writes enough small files that flushing each one
-/// dominated the run time of small documents. The cost is that a power loss can
-/// leave an empty or zero-filled file, so whatever reads an artifact back must
-/// treat a damaged one as missing. Cached figures are the exception: nothing
-/// checks them, and `--force` regenerates them.
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+/// file. `durable` also flushes the contents before the rename.
+fn atomic_write(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
     let temp_dir = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -82,6 +91,11 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("failed to create temporary file in {}", temp_dir.display()))?;
     temp.write_all(bytes)
         .with_context(|| format!("failed to write temporary file for {}", path.display()))?;
+    if durable {
+        temp.as_file_mut()
+            .sync_all()
+            .with_context(|| format!("failed to flush temporary file for {}", path.display()))?;
+    }
     temp.persist(path)
         .map(|_| ())
         .map_err(|err| err.error)

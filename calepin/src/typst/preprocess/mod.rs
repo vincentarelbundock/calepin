@@ -13,7 +13,7 @@ use xxhash_rust::xxh3::xxh3_64;
 use crate::config::{CalepinConfig, ExecutablePaths};
 use crate::typst::execute::{EnginePool, ExecutionConfig};
 use crate::typst::introspect::preprocess_metadata;
-use crate::typst::io::{ensure_parent, write_if_changed};
+use crate::typst::io::{ensure_parent, write_durably_if_changed, write_if_changed};
 use crate::typst::model::{
     ChunkResultDocument, ChunkSpec, ChunkStatus, EngineName, LayoutPaths, ResultsDocument,
     RESULT_SCHEMA_VERSION,
@@ -1153,10 +1153,13 @@ fn remove_figure_artifact(path: &Path, is_dir: bool) -> Result<()> {
     .with_context(|| format!("failed to remove stale figure {}", path.display()))
 }
 
+/// Publish one chunk artifact: a figure, or the `.typ` file holding a
+/// `results: "typst"` output. A cache hit reuses these without reading them, so
+/// a damaged one would silently drop output from the document.
 fn publish_staged_file(source: &Path, target: &Path) -> Result<()> {
     let bytes = std::fs::read(source)
         .with_context(|| format!("failed to read staged figure {}", source.display()))?;
-    write_if_changed(target, bytes)
+    write_durably_if_changed(target, bytes)
 }
 
 /// Resolve externally initialized store values.
