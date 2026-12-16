@@ -1,7 +1,7 @@
 #set document(title: [Tips & tricks])
 #metadata((
   tags: ("tips", "notebooks", "websites"),
-  summary: "Short recipes for common Calepin tasks: varying content between HTML and paged output, and using the codly package with executed chunks.",
+  summary: "Short recipes for common Calepin tasks: varying content between HTML and paged output, calling your own functions from printed Typst, and using the codly package with executed chunks.",
 )) <website-metadata>
 
 #title()
@@ -19,6 +19,31 @@ Use `calepin-target` when a small piece of Typst should change between HTML and 
   This appears in PDF, SVG, and PNG output.
 ]
 ```
+
+= Using your own functions in printed Typst
+
+With `results: "typst"`, the text a chunk prints is evaluated on its own, so it cannot see functions defined in your document. Calling one stops with an error such as `unknown variable: greet`.
+
+Put the function in its own file:
+
+```typ
+// helpers.typ
+#let greet(name) = [Hello, *#name*!]
+```
+
+Then import it in the same `print` that calls it:
+
+````typ
+```python
+#| results: typst
+print('''
+#import "/helpers.typ": greet
+#greet("Ada")
+''')
+```
+````
+
+The path must start with `/`, which stands for the project root. Each `print` is evaluated separately, so every one that calls the function needs the import. Your document can import the same file, so the function is only defined once.
 
 = Using codly with executed chunks
 
