@@ -2,6 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
+use std::thread;
 
 use super::{commands, split_page_meta, PreprocessMetadata, PAGE_META_LABEL, PAGE_SYNC_SELECTOR};
 use crate::typst::model::LayoutPaths;
@@ -28,22 +29,20 @@ pub fn preprocess_metadata(
     // chunks inside `if target == "paged"` fallbacks. Calepin executes chunks
     // before the final render, so a single-target scan can miss chunks that the
     // later render will ask for.
-    let paged = preprocess_metadata_for_target(
-        typst,
-        layout,
-        input,
-        results_input,
-        store_input,
-        CalepinTarget::Paged,
-    )?;
-    let html = preprocess_metadata_for_target(
-        typst,
-        layout,
-        input,
-        results_input,
-        store_input,
-        CalepinTarget::Html,
-    )?;
+    //
+    // The two queries are independent Typst processes, so run them side by side.
+    let query = |target| {
+        preprocess_metadata_for_target(typst, layout, input, results_input, store_input, target)
+    };
+    let (paged, html) = thread::scope(|scope| {
+        let paged = scope.spawn(|| query(CalepinTarget::Paged));
+        let html = query(CalepinTarget::Html);
+        let paged = paged
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (paged, html)
+    });
+    let (paged, html) = (paged?, html?);
     let setup = paged
         .get("setup")
         .cloned()
