@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.66
+
+- HTML compiles are faster, most of all a project's first build, Python notebooks that do not plot, and documents with hundreds of chunks. Website builds gain too.
+- Fix colour codes and other terminal escapes in printed output breaking HTML and showing up as text in PDF. Thanks to [@tpoisot](https://github.com/tpoisot) ([#137](https://github.com/vincentarelbundock/calepin/issues/137)).
+- A plain Typst preview no longer shows results under the wrong code after a chunk is inserted or edited; the chunk shows its code without output until Calepin runs again ([#136](https://github.com/vincentarelbundock/calepin/issues/136)).
+- Fix Python chunks indented inside a list item failing to run ([#136](https://github.com/vincentarelbundock/calepin/issues/136)).
+- `plt.show()` in the first plotting chunk no longer adds a matplotlib warning to the document.
+
 ## 0.0.65
 
 - New `--root` option for a single notebook: notebooks in subfolders can import shared files from the project folder, and `/`-paths and `.calepin/` follow the project root, as in plain Typst and website builds ([#128](https://github.com/vincentarelbundock/calepin/issues/128)).
