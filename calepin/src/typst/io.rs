@@ -66,9 +66,10 @@ fn temp_file_prefix(path: &Path) -> String {
 ///
 /// The file is deliberately not fsynced. Everything written here is
 /// regenerable, and a compile writes enough small files that flushing each one
-/// dominated the run time of small documents. Only a power loss can expose
-/// unflushed contents. Damaged cache metadata and results then read as a cache
-/// miss; `--force` or `calepin clean` recovers anything else.
+/// dominated the run time of small documents. The cost is that a power loss can
+/// leave an empty or zero-filled file, so whatever reads an artifact back must
+/// treat a damaged one as missing. Cached figures are the exception: nothing
+/// checks them, and `--force` regenerates them.
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp_dir = path
         .parent()

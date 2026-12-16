@@ -1131,7 +1131,7 @@ print("cached")
 }
 
 #[test]
-fn compile_recovers_from_damaged_cached_results() {
+fn compile_recovers_from_damaged_artifacts() {
     if !has_command("typst") || !has_command("python3") {
         return;
     }
@@ -1164,11 +1164,18 @@ print("computed", 6 * 7)
 
     assert!(compile().contains("computed 42"));
 
-    // Artifacts are not fsynced, so a power loss can leave an empty or
-    // zero-filled results file beside an otherwise valid cache.
-    for damaged in [&b""[..], &[0u8; 64][..]] {
-        std::fs::write(dir.path().join(".calepin/paper/results.json"), damaged).unwrap();
-        assert!(compile().contains("computed 42"));
+    // Artifacts are not fsynced, so a power loss can leave any of them empty
+    // or zero-filled beside an otherwise valid cache. These are the ones read
+    // back before Calepin has a chance to rewrite them.
+    for artifact in [
+        "paper/results.json",
+        "paper/runtime-config.typ",
+        "active.typ",
+    ] {
+        for damaged in [&b""[..], &[0u8; 64][..]] {
+            std::fs::write(dir.path().join(".calepin").join(artifact), damaged).unwrap();
+            assert!(compile().contains("computed 42"), "{artifact}");
+        }
     }
 }
 

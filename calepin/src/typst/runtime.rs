@@ -322,8 +322,18 @@ pub(crate) fn write_notebook_binding(
 /// every later build of every document in the project fails to even parse the
 /// runtime until the whole of `.calepin/` is deleted. Detect the dangling
 /// pointer and fall back to the inert default binding instead.
+///
+/// Losing the contents of either file does the same damage as losing the file:
+/// artifacts are not fsynced (see `atomic_write`), so a power loss can leave
+/// one empty or zero-filled. Both exist only to provide `config`, so a file
+/// that never mentions it is not a binding.
 fn active_binding_resolves(calepin_dir: &Path, active: &Path) -> bool {
-    let Ok(source) = fs::read_to_string(active) else {
+    let read_binding = |path: &Path| {
+        fs::read_to_string(path)
+            .ok()
+            .filter(|source| source.contains("config"))
+    };
+    let Some(source) = read_binding(active) else {
         return false;
     };
     let Some(import) = source
@@ -335,7 +345,7 @@ fn active_binding_resolves(calepin_dir: &Path, active: &Path) -> bool {
         // something hand-written we should not second-guess.
         return true;
     };
-    calepin_dir.join(import).is_file()
+    read_binding(&calepin_dir.join(import)).is_some()
 }
 
 /// Point the root facade's no-input fallback at this notebook.
