@@ -60,6 +60,15 @@ fn temp_file_prefix(path: &Path) -> String {
     }
 }
 
+/// Write to a temporary file and rename it onto `path`, so a reader (Typst, a
+/// file watcher) sees either the old contents or the new ones, never a partial
+/// file.
+///
+/// The file is deliberately not fsynced. Everything written here is
+/// regenerable, and a compile writes enough small files that flushing each one
+/// dominated the run time of small documents. Only a power loss can expose
+/// unflushed contents. Damaged cache metadata and results then read as a cache
+/// miss; `--force` or `calepin clean` recovers anything else.
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let temp_dir = path
         .parent()
@@ -72,9 +81,6 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("failed to create temporary file in {}", temp_dir.display()))?;
     temp.write_all(bytes)
         .with_context(|| format!("failed to write temporary file for {}", path.display()))?;
-    temp.as_file_mut()
-        .sync_all()
-        .with_context(|| format!("failed to flush temporary file for {}", path.display()))?;
     temp.persist(path)
         .map(|_| ())
         .map_err(|err| err.error)
