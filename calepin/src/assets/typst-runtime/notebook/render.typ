@@ -1,6 +1,6 @@
 #import "../core/assets.typ": _resolve-asset-href
 #import "../core/config.typ": _runtime-config
-#import "../core/results.typ": _result-chunk, _results-document
+#import "../core/results.typ": _result-chunk
 #import "../core/css.typ": _append-css, _css-decl
 #import "../core/target.typ": _is-html
 #import "code.typ" as codemod
@@ -1034,7 +1034,7 @@
   if results-path == none or results-path == "" {
     return none
   }
-  let chunk = _result-chunk(_results-document(config: runtime-config), label)
+  let chunk = _result-chunk(label, config: runtime-config)
   if chunk == none {
     panic("calepin results do not contain label `" + label + "`")
   }

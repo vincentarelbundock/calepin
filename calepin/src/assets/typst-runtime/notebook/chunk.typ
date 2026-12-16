@@ -1,5 +1,5 @@
 #import "../core/config.typ": _runtime-config
-#import "../core/results.typ": _result-chunk, _results-document
+#import "../core/results.typ": _result-chunk
 #import "../core/target.typ": _is-managed, _is-query
 #import "chunk-support.typ": _derive-label, _disable-raw-chunk-transforms, _without-raw-chunk-transforms
 #import "chunk-support.typ": _raw-node, _raw-text, _relocate-opts, _sync-auto-label-counter
@@ -337,7 +337,7 @@
     // target. Function-call options already match what is stored, so this is a
     // no-op for them.
     let chunk = if results-path != none and results-path != "" {
-      _result-chunk(_results-document(config: runtime-config), label)
+      _result-chunk(label, config: runtime-config)
     } else {
       none
     }
@@ -609,7 +609,7 @@
       let runtime-config = _runtime-config(bound: config)
       let results-path = runtime-config.at("results", default: none)
       if results-path != none and results-path != "" {
-        let chunk = _result-chunk(_results-document(config: runtime-config), label)
+        let chunk = _result-chunk(label, config: runtime-config)
         let opts = _relocate-opts.final().at(label, default: none)
         if opts != none and opts.remove("stale", default: false) {
           chunk = none

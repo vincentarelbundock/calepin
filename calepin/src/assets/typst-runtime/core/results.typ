@@ -16,7 +16,12 @@
   }
 }
 
-#let _result-chunk(document, label, default: none) = {
+// Look up one chunk's results. Takes the runtime config rather than the loaded
+// document: Typst hashes every argument of a function call to memoize it, so
+// passing the whole document made each lookup cost time proportional to the
+// size of every result in the notebook.
+#let _result-chunk(label, config: none, default: none) = {
+  let document = _results-document(config: config)
   if document == none {
     default
   } else {
