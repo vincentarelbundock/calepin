@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.67
+
+- Fix text, tables, and captions printed by a chunk showing in the code font in a plain Typst or editor preview. They now take the font, size, and language of the surrounding document. The same fix applies to chunks in included files with `calepin compile`. Thanks to [@tpoisot](https://github.com/tpoisot) ([#138](https://github.com/vincentarelbundock/calepin/issues/138)).
+
 ## 0.0.66
 
 - HTML compiles are faster, most of all a project's first build, Python notebooks that do not plot, and documents with hundreds of chunks. Website builds gain too.
