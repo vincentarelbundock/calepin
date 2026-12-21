@@ -160,7 +160,7 @@ pub(crate) fn process_results(
     for part in split_result_parts(rest, &sep_marker) {
         // The subprocess already removed the final framing newline. A
         // payload may itself end with newlines, tabs or spaces.
-        let part = part.strip_suffix('\r').unwrap_or(&part);
+        let part = part.strip_suffix('\r').unwrap_or(part);
         if part.is_empty() {
             continue;
         }
@@ -171,7 +171,11 @@ pub(crate) fn process_results(
         // of going through the language-level capture. Report that stray
         // text as engine output rather than silently dropping the whole
         // part, then keep parsing from the first recognized prefix onward.
-        let tag_start = prefixes.iter().filter_map(|prefix| part.find(prefix)).min();
+        let tag_start = if prefixes.iter().any(|prefix| part.starts_with(prefix)) {
+            Some(0)
+        } else {
+            prefixes.iter().filter_map(|prefix| part.find(prefix)).min()
+        };
         let (stray, part) = match tag_start {
             Some(index) => part.split_at(index),
             None => (part, ""),
@@ -227,33 +231,51 @@ pub(crate) fn process_results(
     Ok(())
 }
 
-fn split_result_parts(rest: &str, sep_marker: &str) -> Vec<String> {
+// Borrow complete records from the capture, including any embedded newlines.
+fn split_result_parts<'a>(rest: &'a str, sep_marker: &str) -> Vec<&'a str> {
     let mut parts = Vec::new();
-    let mut current = String::new();
-
+    let mut start = 0;
+    let mut offset = 0;
     for line in rest.split_inclusive('\n') {
-        let trimmed_line = line.trim_end_matches('\n').trim_end_matches('\r');
-        if trimmed_line == sep_marker {
+        if line.trim_end_matches('\n').trim_end_matches('\r') == sep_marker {
             // Only the line ending immediately before SEP belongs to the frame.
-            if current.ends_with('\n') {
-                current.pop();
-                if current.ends_with('\r') {
-                    current.pop();
-                }
-            }
-            parts.push(std::mem::take(&mut current));
-        } else {
-            current.push_str(line);
+            let part = &rest[start..offset];
+            parts.push(
+                part.strip_suffix("\r\n")
+                    .or_else(|| part.strip_suffix('\n'))
+                    .unwrap_or(part),
+            );
+            start = offset + line.len();
         }
+        offset += line.len();
     }
-
-    parts.push(current);
+    parts.push(&rest[start..]);
     parts
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_records_preserves_payload_newlines_and_empty_frames() {
+        let capture = "SEP\nα\r\nβ\n\nSEP\r\nSEP\nnot SEP\nSEP suffix\r\nSEP";
+        assert_eq!(
+            split_result_parts(capture, "SEP"),
+            ["", "α\r\nβ\n", "", "not SEP\nSEP suffix", ""]
+        );
+    }
+
+    #[test]
+    fn tagged_output_keeps_embedded_tags_and_trailing_whitespace() {
+        let raw = "T\nT_OUTPUT:α\nT_WARNING:literal \t\n\nT_SEP\nT_OUTPUT:β\n";
+        let mut results = Vec::new();
+        process_results(raw, Path::new("unused.svg"), &mut results).unwrap();
+        assert!(matches!(&results[..],
+            [EngineResult::Output(first), EngineResult::Output(last)]
+                if first == "α\nT_WARNING:literal \t\n" && last == "β\n"
+        ));
+    }
 
     #[test]
     fn process_results_preserves_missing_plot_paths_for_later_validation() {

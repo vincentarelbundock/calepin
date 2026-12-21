@@ -35,11 +35,15 @@ fn encode_outputs(items: Vec<ResultItem>, metadata: &mut Value) -> Vec<Value> {
         }
         let output = match item.item_type {
             ResultItemType::Source => unreachable!(),
-            ResultItemType::Stream | ResultItemType::Diagnostic => json!({
-                "output_type": "stream",
-                "name": item.name.unwrap_or(super::model::ResultItemName::Stderr),
-                "text": item.text.unwrap_or_default()
-            }),
+            ResultItemType::Stream | ResultItemType::Diagnostic => {
+                let mut output = json!({
+                    "output_type": "stream",
+                    "name": item.name.unwrap_or(super::model::ResultItemName::Stderr),
+                });
+                // Move the payload into the record. json! would copy the entire string.
+                output["text"] = Value::String(item.text.unwrap_or_default());
+                output
+            }
             ResultItemType::Error => json!({
                 "output_type": "error",
                 "ename": item.error_name.as_deref().unwrap_or("Error"),
