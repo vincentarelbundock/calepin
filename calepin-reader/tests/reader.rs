@@ -41,7 +41,9 @@ fn managed_events_restore_diagnostics_and_output_order() {
     record["metadata"] = json!({"calepin":{"schema":1,"store":{"x":42}}});
     record["cells"].as_array_mut().unwrap().truncate(1);
     record["cells"][0]["metadata"] = json!({"calepin":{"engine":"python","label":"fit","options":{"echo":false,"inline-output":true},"events":[{"source":"x = 42"},{"output":0,"diagnostic":"warning"},{"source":"x"},{"output":1}]}});
+    record["cells"][0]["outputs"][0]["text"] = json!("hi\nthere \n");
     let book = parse(record.clone());
+    assert_eq!(book.cells()[0].outputs[0]["text"], "hi\nthere \n");
     assert_eq!(book.dialect, Dialect::Calepin);
     assert_eq!(book.store().unwrap()["x"], 42);
     assert_eq!(book.cells()[0].descriptor["kind"], "inline");

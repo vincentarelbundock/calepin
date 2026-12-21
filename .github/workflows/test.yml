@@ -56,7 +56,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install Python engine dependencies
-        run: pip install --upgrade matplotlib jupyter_client nbformat ipykernel
+        run: pip install --upgrade matplotlib jupyter_client nbformat ipykernel beautifulsoup4
 
       # The `sh` engine is a Jupyter kernel like any other non-native
       # language, so tests that use an `sh` chunk need the kernel installed
@@ -98,11 +98,24 @@ jobs:
           make reader-wasm
           node calepin-reader/tests/browser.mjs
 
+      - name: Build the last JSON writer for migration tests
+        run: |
+          # Pin 0.0.67 even after the default branch switches to notebooks.
+          baseline=1d044eb045a4abec1acda8ab763c920343d67f3e
+          git fetch --depth=1 origin "$baseline"
+          mkdir "$RUNNER_TEMP/legacy"
+          git archive "$baseline" | tar -x -C "$RUNNER_TEMP/legacy"
+          cargo build --locked --target-dir target --manifest-path "$RUNNER_TEMP/legacy/calepin/Cargo.toml"
+          cp target/debug/calepin "$RUNNER_TEMP/calepin-legacy"
+
       - name: make test
         run: make test
 
       - name: Check notebook export and standalone Typst package
         run: python calepin/tests/notebooks.py
+
+      - name: Compare rendered output and exercise upgrades and rollback
+        run: python calepin/tests/compatibility.py "$RUNNER_TEMP/calepin-legacy" target/debug/calepin --core
 
   # Lightweight cross-platform check: builds and runs the unit/integration
   # suite without any external engine installed, so every test that needs

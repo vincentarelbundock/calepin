@@ -315,14 +315,10 @@ impl Notebook {
 }
 
 fn restore_item(output: &Value, diagnostic: Option<&str>, managed: bool) -> Result<Value> {
-    // Preserve the original stream in outputs. A managed document supplies
-    // its own block spacing and must not add a newline to inline expressions.
+    // The legacy engine trimmed the end of each tagged stream before rendering.
+    // Keep that spacing in managed documents without altering notebook outputs.
     let text = output["text"].as_str().unwrap_or_default();
-    let text = if managed {
-        text.trim_end_matches(['\r', '\n'])
-    } else {
-        text
-    };
+    let text = if managed { text.trim_end() } else { text };
     if let Some(level) = diagnostic {
         if output["output_type"] != "stream" {
             return Err("Invalid Calepin diagnostic".into());

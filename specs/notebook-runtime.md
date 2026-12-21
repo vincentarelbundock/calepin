@@ -6,6 +6,12 @@ The native CLI queries a Typst document for executable chunks, runs them, and wr
 
 The original Typst document remains authoritative for prose, themes, computation order and references. The saved notebook contains code cells and outputs. An R and Python document can be viewed in Jupyter, but running it in a single kernel will not reproduce the mixed-engine session.
 
+## Before upgrading
+
+The first compile runs the code again. Check for chunks that write files, update databases or call paid services before rebuilding. If results are expensive or impossible to reproduce, keep a copy of the entire project including the hidden `.calepin` directory (or your custom asset directory), external inputs and rendered files. Keep the previous CLI binary with that copy. Git normally excludes the cache.
+
+Try the new CLI on a separate copy. Check tables, figures, references and blog thumbnails. Rebuild once more to check cache reuse. To roll back, use the old CLI with the untouched copy and original templates. Switching binaries in one working directory can rerun the code in either direction.
+
 ## Upgrading an existing blog
 
 If your site's `blog.typ` reads `results.json`, update it before rebuilding. An old cache can silently show outdated thumbnails. Run `calepin new website fresh-site` in a temporary directory, adding `--theme academic` for an academic site. Copy `fresh-site/blog.typ` and any localized versions such as `fresh-site/fr/blog.typ` to the corresponding locations in your site. If you customized the listing, merge both changes below instead.
@@ -133,3 +139,20 @@ The CLI writes the record atomically before the wrapper and manifest. An executi
 - Run `make build` and `uv run calepin/tests/notebooks.py` for official nbformat validation, stale export rejection, inert source, package imports and PDF and HTML rendering.
 - Run `uv run sandbox/embedded/run.py 10 7` for a 40-figure comparison with file-backed images. The [benchmark](../sandbox/embedded/README.md) checks PDF pixels and HTML payloads. Timings cover fresh Typst processes, independent of engine execution.
 - For Q2 interoperability, test the [records-export fixtures](https://github.com/quarto-dev/q2/tree/8bd346a5abb325a5d88a8bdbc95d34610a3152af/crates/quarto-core/tests/fixtures/records-export) as ordinary notebooks. Q2 provenance and cache reuse remain outside the reader.
+
+### Compare a candidate with 0.0.67
+
+Run the following from the repository root with Typst, R, Poppler and a Python 3 Jupyter kernel available. The examples also use Typst packages from the preview registry. Use `--core` to run the CI subset without those examples.
+
+```sh
+legacy=$(mktemp -d)
+git archive v0.0.67 | tar -x -C "$legacy"
+cargo build --locked --manifest-path "$legacy/calepin/Cargo.toml"
+make build
+uv run --with beautifulsoup4 python calepin/tests/compatibility.py \
+  "$legacy/target/debug/calepin" target/debug/calepin
+```
+
+The check compares extracted PDF text and all pages at 96 dpi, HTML structure and text, and the bytes of embedded and relative images. For the bilingual blog it replaces both listing templates and excludes their intentionally changed source viewer payloads. It also changes a plot with the old cache present and checks that the listing shows the new image.
+
+Append `--site PATH` for each additional self-contained website. Only use trusted inputs. Each binary compiles a separate temporary copy, but the code can still access files and services outside it. Use `--sites-only` to skip the built-in cases. The reported times are single cold builds.

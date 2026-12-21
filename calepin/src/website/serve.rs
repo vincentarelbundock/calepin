@@ -524,7 +524,7 @@ mod tests {
     #[test]
     fn status_endpoint_rejects_invalid_method() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_path_buf();
+        let root = validate_root(dir.path()).unwrap();
         let server = Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_string();
 
@@ -555,7 +555,7 @@ mod tests {
             "<html><body>Custom not found</body></html>",
         )
         .unwrap();
-        let root = dir.path().to_path_buf();
+        let root = validate_root(dir.path()).unwrap();
         let server = Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_string();
 
@@ -583,7 +583,7 @@ mod tests {
     fn head_file_reports_content_length_without_body() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("index.html"), "hello").unwrap();
-        let root = dir.path().to_path_buf();
+        let root = validate_root(dir.path()).unwrap();
         let server = Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_string();
 
@@ -610,7 +610,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("guide")).unwrap();
         fs::write(dir.path().join("guide/index.html"), "hi").unwrap();
-        let root = dir.path().to_path_buf();
+        let root = validate_root(dir.path()).unwrap();
         let server = Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_string();
 
@@ -644,7 +644,7 @@ mod tests {
             urls.chain(["/404.html", "/missing"])
         };
         for url in urls {
-            let root = dir.path().to_path_buf();
+            let root = validate_root(dir.path()).unwrap();
             let server = Server::http("127.0.0.1:0").unwrap();
             let addr = server.server_addr().to_string();
 
@@ -677,6 +677,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("site");
         fs::create_dir_all(&root).unwrap();
+        let root = validate_root(&root).unwrap();
         fs::write(dir.path().join("secret.html"), "secret").unwrap();
         symlink(dir.path().join("secret.html"), root.join("secret.html")).unwrap();
         let server = Server::http("127.0.0.1:0").unwrap();
