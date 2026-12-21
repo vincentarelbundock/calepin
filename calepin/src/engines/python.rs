@@ -178,6 +178,7 @@ while True:
 
             tree = _ast.parse(code, "<chunk>")
 
+            open_stdout = None
             for node in tree.body:
                 # Accumulate source lines (include gap: comments, blanks)
                 end_line = node.end_lineno
@@ -233,11 +234,19 @@ while True:
                 # value the statement evaluated to.
                 output = out_buf.getvalue() + fd_output
                 if expr_repr is not None:
+                    # Separate a value from an unfinished print, including
+                    # one in an earlier statement. Two writes still concatenate.
+                    if output:
+                        if not output.endswith("\n"):
+                            output += "\n"
+                    elif open_stdout is not None:
+                        parts[open_stdout] += "\n"
                     output += expr_repr + "\n"
                 if output:
                     # Flush accumulated source before output
                     parts.append(f"{sentinel}_SOURCE:" + "\n".join(src_buf))
                     src_buf = []
+                    open_stdout = None if output.endswith("\n") else len(parts)
                     parts.append(f"{sentinel}_OUTPUT:{output}")
 
                 diagnostics = err_buf.getvalue()

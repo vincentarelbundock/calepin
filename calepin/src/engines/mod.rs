@@ -4,7 +4,6 @@ pub mod prelude;
 pub mod python;
 pub mod r;
 pub mod subprocess;
-pub mod terminal;
 
 use anyhow::{Context, Result};
 use serde_json::Value;

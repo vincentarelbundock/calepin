@@ -17,6 +17,10 @@ const IMAGE_META_FILE: &str = "image-meta.json";
 pub(super) struct ImageMetaDocument {
     schema: u8,
     images: BTreeMap<String, ImageMetaEntry>,
+    // Only source references affect execution. The gallery index also
+    // includes unrelated images and Typst's own PNG and SVG outputs.
+    #[serde(skip)]
+    referenced: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,7 +44,12 @@ struct ImageMetaEntry {
 
 impl ImageMetaDocument {
     pub(super) fn signature(&self) -> Result<u64> {
-        let bytes = serde_json::to_vec(self)?;
+        let inputs: BTreeMap<_, _> = self
+            .referenced
+            .iter()
+            .filter_map(|key| self.images.get(key).map(|entry| (key, &entry.xxh3)))
+            .collect();
+        let bytes = serde_json::to_vec(&inputs)?;
         Ok(xxh3_64(&bytes))
     }
 }
@@ -87,7 +96,7 @@ fn collect_image_meta(
     previous: Option<&ImageMetaDocument>,
 ) -> Result<ImageMetaDocument> {
     let mut keys_by_path = collect_project_image_keys(layout)?;
-    collect_literal_image_keys(layout, &mut keys_by_path)?;
+    let referenced = collect_literal_image_keys(layout, &mut keys_by_path)?;
     let cached_by_path = cached_entry_by_path(previous);
 
     let mut images = BTreeMap::new();
@@ -130,7 +139,11 @@ fn collect_image_meta(
         }
     }
 
-    Ok(ImageMetaDocument { schema: 1, images })
+    Ok(ImageMetaDocument {
+        schema: 1,
+        images,
+        referenced,
+    })
 }
 
 fn file_mtime(metadata: &fs::Metadata) -> (Option<u64>, Option<u32>) {
@@ -180,7 +193,8 @@ fn collect_project_image_keys(layout: &LayoutPaths) -> Result<BTreeMap<PathBuf, 
 fn collect_literal_image_keys(
     layout: &LayoutPaths,
     keys_by_path: &mut BTreeMap<PathBuf, BTreeSet<String>>,
-) -> Result<()> {
+) -> Result<BTreeSet<String>> {
+    let mut referenced = BTreeSet::new();
     let source = fs::read_to_string(&layout.input)
         .with_context(|| format!("failed to read {}", layout.input.display()))?;
     for literal in string_literals(&source) {
@@ -194,9 +208,10 @@ fn collect_literal_image_keys(
             continue;
         }
         let keys = keys_by_path.entry(path).or_default();
+        referenced.insert(literal.clone());
         keys.insert(literal);
     }
-    Ok(())
+    Ok(referenced)
 }
 
 fn should_skip_dir(layout: &LayoutPaths, path: &Path) -> bool {

@@ -108,6 +108,26 @@ fn atomic_write(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
     apply_default_file_mode(path)
 }
 
+/// Set the mode before publishing so a replacement never exposes a private
+/// notebook under a more permissive mode. Persist replaces symlinks themselves.
+#[cfg(unix)]
+pub(super) fn set_export_mode(temp: &Path, target: &Path, replace: bool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if replace {
+        match std::fs::symlink_metadata(target) {
+            Ok(meta) if meta.is_file() => {
+                let mode = meta.permissions().mode() & 0o777;
+                return std::fs::set_permissions(temp, std::fs::Permissions::from_mode(mode))
+                    .context("failed to preserve notebook permissions");
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    apply_default_file_mode(temp)
+}
+
 /// `NamedTempFile` creates its backing file with mode 0600 so it persists
 /// with the same restrictive permissions, which leaves artifacts like
 /// `results.ipynb` readable only by their owner.

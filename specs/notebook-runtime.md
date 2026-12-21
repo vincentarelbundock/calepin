@@ -6,6 +6,32 @@ The native CLI queries a Typst document for executable chunks, runs them, and wr
 
 The original Typst document remains authoritative for prose, themes, computation order and references. The saved notebook contains code cells and outputs. An R and Python document can be viewed in Jupyter, but running it in a single kernel will not reproduce the mixed-engine session.
 
+## Upgrading an existing blog
+
+If your site's `blog.typ` reads `results.json`, update it before rebuilding. An old cache can silently show outdated thumbnails. Run `calepin new website fresh-site` in a temporary directory, adding `--theme academic` for an academic site. Copy `fresh-site/blog.typ` and any localized versions such as `fresh-site/fr/blog.typ` to the corresponding locations in your site. If you customized the listing, merge both changes below instead.
+
+1. In `_listing-thumbnail`, replace the old JSON lookup and image loop after the `stem` declaration with the following code.
+
+   ```typ
+   let book = calepin.notebook.open("/.calepin/" + stem + "/results.ipynb")
+   calepin.notebook.thumbnail(book, width: 1.2cm,
+     alt: _meta(page, "title", default: "Post thumbnail"))
+   ```
+
+2. In `listing`, handle embedded content before the existing branch for explicit image paths. Keep the final fallback for missing thumbnails.
+
+   ```typ
+   if type(thumbnail) == content {
+     cells.push(thumbnail)
+   } else if thumbnail != none {
+     cells.push(image(_listing-asset(thumbnail), width: 1.2cm))
+   } else {
+     cells.push([])
+   }
+   ```
+
+Use your configured asset directory in place of `.calepin` if it differs. Recompile the whole website to refresh the posts and their thumbnails. If a failed first build left an incomplete output directory, choose a new empty destination.
+
 ## Build and use
 
 Existing documents retain the same Calepin imports, fences, options, references and store syntax. Recompile once to regenerate old caches. The CLI ignores legacy results and figure trees. Use the ordinary clean command if you want to remove them.
@@ -97,7 +123,7 @@ Choose the preferred supported image first, then SVG, PNG, JPEG and paged PDF. H
 
 ### Cache lifecycle
 
-The execution fingerprint covers labels, engines, code, execution options, configuration and the record schema. The expansion manifest carries the completed store, generation, stabilized chunks, writers and an xxHash of the serialized notebook. This detects accidental edits. It is not authentication. The CLI verifies the execution fingerprint, generation, digest and chunk correspondence before reuse. Display-only refreshes update options and routed labels while preserving captured outputs. Unchanged records keep their modification time.
+The execution fingerprint covers labels, engines, code, execution options, configuration, the record schema and images referenced by literal paths in the document. The gallery index still includes other project images. Generating a PNG or SVG beside the document therefore leaves the computation reusable. If a chunk constructs an image path dynamically, use `calepin compile --force` after changing that file. The expansion manifest carries the completed store, generation, stabilized chunks, writers and an xxHash of the serialized notebook. This detects accidental edits. It is not authentication. The CLI verifies the execution fingerprint, generation, digest and chunk correspondence before reuse. Display-only refreshes update options and routed labels while preserving captured outputs. Unchanged records keep their modification time.
 
 The CLI writes the record atomically before the wrapper and manifest. An execution failure before publication preserves the previous record. A mismatched generation prevents the wrapper from combining two builds. A failed cache check leads to recomputation on normal compile and an error on export. The query store remains a separate temporary snapshot for dynamic expansion. There is no persistent computation figure tree.
 

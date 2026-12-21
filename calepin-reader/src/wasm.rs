@@ -9,6 +9,13 @@ thread_local! {
     static BOOK: RefCell<Option<Notebook>> = const { RefCell::new(None) };
 }
 
+// Apply terminal semantics only for display. Raw notebook queries stay lossless.
+#[wasm_func]
+fn plain(bytes: &[u8]) -> Result<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    Ok(plain_text(text).into_owned().into_bytes())
+}
+
 #[wasm_func]
 fn init(bytes: &[u8]) -> Result<Vec<u8>> {
     let book = Notebook::parse(bytes)?;

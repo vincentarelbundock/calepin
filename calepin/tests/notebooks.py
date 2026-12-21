@@ -144,6 +144,98 @@ plt.show()
             [],
         )
 
+    def test_image_outputs_are_not_execution_inputs(self):
+        (
+            self.root / "paper.typ"
+        ).write_text("""#import "/.calepin/calepin.typ" as calepin
+#image("input.svg")
+#calepin.chunk("python")[```
+from pathlib import Path
+with Path("runs").open("a") as f:
+    f.write("x")
+```]
+""")
+        image = self.root / "input.svg"
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'
+        image.write_text(svg)
+        for args in [("--format", "png"), ("custom.svg",), ("--format", "png")]:
+            self.command(CLI, "compile", "paper.typ", *args)
+            self.command(CLI, "export", "paper.typ", "--force")
+            self.assertEqual(
+                self.record.read_bytes(), (self.root / "paper.ipynb").read_bytes()
+            )
+        self.assertEqual((self.root / "runs").read_text(), "x")
+        image.write_text(svg.replace("10", "125"))
+        self.command(CLI, "export", "paper.typ", "--force", error="stale")
+
+    @unittest.skipUnless(os.name == "posix", "Unix file permissions")
+    def test_export_permissions(self):
+        (self.root / "paper.typ").write_text("Hello")
+        self.command(CLI, "compile", "paper.typ")
+        output = self.root / "paper.ipynb"
+        old = os.umask(0o027)
+        try:
+            self.command(CLI, "export", "paper.typ")
+            self.assertEqual(output.stat().st_mode & 0o777, 0o640)
+            output.chmod(0o604)
+            self.command(CLI, "export", "paper.typ", "--force")
+            self.assertEqual(output.stat().st_mode & 0o777, 0o604)
+        finally:
+            os.umask(old)
+
+    def test_print_and_value_separation_and_blank_outputs(self):
+        (
+            self.root / "paper.typ"
+        ).write_text("""#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("python", echo: false)[```
+print("progress", end="") or 5
+print("done") or 6
+print("next", end="")
+7
+print()
+```]
+""")
+        self.command(CLI, "compile", "paper.typ", "--format", "html")
+        outputs = json.loads(self.record.read_bytes())["cells"][0]["outputs"]
+        self.assertEqual(
+            [o["text"] for o in outputs],
+            ["progress\n5\n", "done\n6\n", "next\n", "7\n", "\n"],
+        )
+        html = (self.root / "paper.html").read_text()
+        self.assertEqual(html.count('class="cell-output cell-output-stdout"'), 4)
+
+    def test_verbatim_rich_typst_is_inert(self):
+        (
+            self.root / "paper.typ"
+        ).write_text("""#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("python3", echo: false, results: "verbatim")[```
+from IPython.display import display
+display({"text/x-typst": '#panic("literal")'}, raw=True)
+```]
+""")
+        self.command(CLI, "compile", "paper.typ")
+        self.assertIn('#panic("literal")', self.command("pdftotext", "paper.pdf", "-"))
+
+    def test_external_ansi_is_displayed_as_plain_text(self):
+        v4 = nbformat.v4
+        text = "\x1b[31mcolored\x1b[0m\x07"
+        cell = v4.new_code_cell(
+            outputs=[
+                v4.new_output("stream", name="stdout", text=text),
+                v4.new_output("error", ename="Error", evalue=text, traceback=[]),
+                v4.new_output("display_data", data={"text/plain": text}),
+            ]
+        )
+        nbformat.write(v4.new_notebook(cells=[cell]), self.shared)
+        self.read("#nb.output(b, 0)")
+        self.command("typst", "compile", "--features", "html", "read.typ", "read.html")
+        for rendered in [
+            (self.root / "read.html").read_text(),
+            self.command("pdftotext", "read.pdf", "-"),
+        ]:
+            self.assertEqual(rendered.count("colored"), 3)
+            self.assertNotIn("[31m", rendered)
+
     def test_modes_share_stdout_without_rerunning(self):
         source = self.root / "paper.typ"
         code = """#import "/.calepin/calepin.typ" as calepin

@@ -1,5 +1,8 @@
 //! Read-only nbformat 4 snapshots. The source document and engine stay outside
 //! the reader. Unknown metadata stays available alongside the normalized view.
+mod terminal;
+pub use terminal::plain_text;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;

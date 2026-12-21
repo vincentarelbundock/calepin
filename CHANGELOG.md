@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Before rebuilding a blog, [update each `blog.typ` that reads `results.json`](specs/notebook-runtime.md#upgrading-an-existing-blog) to load thumbnails from `results.ipynb`.
 - Recompile existing documents once to save results and figures in a single Jupyter notebook without changing Calepin syntax.
 - Use `calepin export` to share saved results and `calepin.notebook` to read them in another document.
 - Read saved Jupyter, Quarto 2, and Calepin outputs in Typst or a browser without running the code.

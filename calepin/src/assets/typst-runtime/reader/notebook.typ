@@ -25,7 +25,10 @@
 
 // Calepin queries raw.where(block: true) as executable fences. Put inline
 // raw text in an ordinary block so imported code is always inert.
-#let _literal(text, lang: none) = block(raw(text, block: false, lang: lang))
+#let _literal(text, lang: none) = {
+  let clean = str(reader.plain(bytes(text)))
+  if clean.trim() != "" { block(raw(clean, block: false, lang: lang)) }
+}
 
 #let code(book, key, lang: auto) = {
   _literal(source(book, key),

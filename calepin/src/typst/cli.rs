@@ -395,6 +395,8 @@ pub fn handle_export(args: crate::cli::ExportArgs) -> Result<()> {
         .unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(&bytes)?;
+    #[cfg(unix)]
+    super::io::set_export_mode(temp.path(), &target, args.force)?;
     temp.as_file().sync_all()?;
     if args.force {
         temp.persist(&target)?;

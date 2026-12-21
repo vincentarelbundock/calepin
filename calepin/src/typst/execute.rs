@@ -603,7 +603,7 @@ fn chunk_result_document(
 }
 
 fn terminal_text(text: String) -> String {
-    match crate::engines::terminal::plain_text(&text) {
+    match calepin_reader::plain_text(&text) {
         std::borrow::Cow::Borrowed(_) => text,
         std::borrow::Cow::Owned(cleaned) => cleaned,
     }

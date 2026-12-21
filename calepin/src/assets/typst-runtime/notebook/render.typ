@@ -690,6 +690,9 @@
   )
 }
 
+// Figure detection and rendering must agree on whether to evaluate markup.
+#let _eval-display(mime, opts) = mime == "text/x-typst" and opts.at("results", default: "render") != "verbatim"
+
 #let _render-display-item(item, label, opts, fig-labels, anchor: true) = {
   let figure-opts = _figure-options(opts)
   let selected = _display-selection(item)
@@ -762,7 +765,7 @@
       )
     }
     _finalize-figure-content(img, label, fig-labels, figure-opts, anchor)
-  } else if mime == "text/x-typst" {
+  } else if _eval-display(mime, opts) {
     _eval-typst(value, opts)
   } else if mime == "application/json" {
     _output-block(repr(value), kind: "result")
@@ -835,7 +838,7 @@
     }
   } else if item-type == "display" or item-type == "result" {
     let selected = _display-selection(item)
-    if selected != none and selected.mime == "text/x-typst" {
+    if selected != none and _eval-display(selected.mime, opts) {
       selected.value
     } else {
       none
@@ -1041,7 +1044,9 @@
   }
   let fig-labels = if anchor { _crossref-labels-for(chunk, "fig") } else { () }
   let tbl-labels = if anchor { _crossref-labels-for(chunk, "tbl") } else { () }
-  let items = chunk.at("items", default: ())
+  let items = chunk.at("items", default: ()).filter(item =>
+    item.at("type", default: "") not in ("stream", "diagnostic") or item.at("text", default: "").trim() != ""
+  )
   let tbl-caption = opts.at("tbl-caption", default: none)
 
   // Output that is already a figure decides how the chunk's identity is

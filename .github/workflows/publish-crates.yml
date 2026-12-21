@@ -29,7 +29,26 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Reader versions can span multiple CLI releases. Skip only an exact
+      # version already in the registry, and fail on lookup or publish errors.
+      - name: Publish calepin-reader if needed
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "calepin-reader") | .version')
+          index="$RUNNER_TEMP/reader-index"
+          status=$(curl -sS --retry 3 -o "$index" -w '%{http_code}' https://index.crates.io/ca/le/calepin-reader)
+          case "$status" in
+            200)
+              published=$(jq -s --arg version "$version" 'any(.[]; .vers == $version)' "$index")
+              if [[ "$published" == true ]]; then exit 0; fi
+              ;;
+            404) ;;
+            *) echo "Reader lookup failed (HTTP $status)" >&2; exit 1 ;;
+          esac
+          cargo publish -p calepin-reader --locked
+
       - name: Publish calepin
-        run: cargo publish -p calepin --locked --token "${CARGO_REGISTRY_TOKEN}"
+        run: cargo publish -p calepin --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
