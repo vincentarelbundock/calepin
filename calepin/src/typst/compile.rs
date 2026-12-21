@@ -538,7 +538,7 @@ mod tests {
         assert!(err.contains("reserved Calepin input"));
 
         let err = reject_reserved_typst_inputs(&[
-            "--input=calepin-results=.calepin/paper/results.json".to_string(),
+            "--input=calepin-results=.calepin/paper/results.ipynb".to_string(),
         ])
         .unwrap_err()
         .to_string();

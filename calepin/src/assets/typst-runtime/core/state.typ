@@ -25,7 +25,6 @@
 #let _derive-label = chunksupport._derive-label
 
 #let _select-representation = resultsupport._select-representation
-#let _artifact-path = resultsupport._artifact-path
 #let _attach-label = resultsupport._attach-label
 #let _attach-labels = resultsupport._attach-labels
 #let _crossref-labels-for = resultsupport._crossref-labels-for

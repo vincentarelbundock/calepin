@@ -25,6 +25,29 @@ running them, use `calepin compile document.typ --format script`. See
 #link("../compile_watch_serve.html#extract-scripts")[Extract scripts] for output
 templates and extension rules.
 
+= Sharing saved outputs
+
+After compiling `paper.typ`, run `calepin export paper.typ` to save the code
+and results in `paper.ipynb`. Export checks that the results are current
+without running chunks. Compile again if they are stale. Use `--force` to
+replace an existing notebook.
+
+The notebook includes embedded figures, hidden code and stored values.
+Review it before sharing. It omits the surrounding prose. If your document
+uses several languages, a single Jupyter kernel cannot rerun them all.
+
+Another Calepin document can reuse the saved outputs without installing
+the original engines.
+
+```typ
+#let book = calepin.notebook.load(json("paper.ipynb"))
+#calepin.notebook.code(book, 0)
+#calepin.notebook.output(book, 0)
+```
+
+Use a chunk label in place of `0` to select a named chunk. The index counts
+only code cells, starting at zero.
+
 = Where results appear
 
 A chunk that prints more than once shows each piece of output below the

@@ -15,27 +15,6 @@ use crate::typst::model::{EngineName, FigureSpec};
 
 pub(crate) const META_PREFIX: &str = "META:";
 
-/// The `-N` suffix rule for naming the Nth figure a single chunk emits: the
-/// first plot keeps the base path, later ones get `-N` inserted before the
-/// extension (stripping any existing `-1` on the base first, so it isn't
-/// doubled). Both the Python engine bootstrap and the Jupyter bridge
-/// bootstrap are Python scripts, so this one definition is spliced into both
-/// (via the `__CALEPIN_PLOT_PATH_HELPER__` marker) instead of being
-/// hand-copied twice. R needs its own R-language implementation (see
-/// `.calepin_plot_path` in r.rs) since it cannot share Python source.
-pub(crate) const PY_PLOT_INDEX_HELPER: &str = r#"def _calepin_plot_path(base, index):
-    if index <= 1:
-        return base
-    root, ext = os.path.splitext(base)
-    if root.endswith("-1"):
-        root = root[:-2]
-    return f"{root}-{index}{ext}""#;
-
-/// Marker substituted for [`PY_PLOT_INDEX_HELPER`] inside a bootstrap script
-/// template. Must sit at column 0 (module scope) in the template, since the
-/// helper it's replaced with is not indented.
-pub(crate) const PLOT_PATH_HELPER_MARKER: &str = "__CALEPIN_PLOT_PATH_HELPER__";
-
 pub(crate) fn build_payload(meta: Value, code: &str) -> Result<String> {
     Ok(format!("{}\n{}", format_meta_payload(meta)?, code))
 }
@@ -54,6 +33,7 @@ pub enum EngineResult {
     Error(String),
     Unavailable(String),
     Plot(PathBuf),
+    Rich(serde_json::Value),
 }
 
 /// Holds mutable references to active engine sessions.
@@ -125,11 +105,6 @@ pub fn execute_chunk(
             session.capture(JupyterCapture {
                 kernel,
                 code: &code,
-                fig_path: &fig_full_str,
-                fig_format: &figure.format,
-                width: figure.width,
-                height: figure.height,
-                dpi: f64::from(figure.dpi),
             })?
         }
         other => return Err(anyhow::anyhow!("unsupported engine `{}`", other)),
@@ -169,6 +144,7 @@ pub(crate) fn process_results(
     let warning_prefix = format!("{}_WARNING:", sentinel);
     let message_prefix = format!("{}_MESSAGE:", sentinel);
     let unavailable_prefix = format!("{}_UNAVAILABLE:", sentinel);
+    let rich_prefix = format!("{}_RICH:", sentinel);
     let plot_prefix = format!("{}_PLOT:", sentinel);
 
     let prefixes = [
@@ -178,6 +154,7 @@ pub(crate) fn process_results(
         warning_prefix.as_str(),
         message_prefix.as_str(),
         unavailable_prefix.as_str(),
+        rich_prefix.as_str(),
         plot_prefix.as_str(),
     ];
 
@@ -233,6 +210,10 @@ pub(crate) fn process_results(
             if !text.is_empty() {
                 results.push(EngineResult::Unavailable(text.to_string()));
             }
+        } else if let Some(text) = part.strip_prefix(&rich_prefix) {
+            results.push(EngineResult::Rich(
+                serde_json::from_str(text).context("invalid Jupyter output")?,
+            ));
         } else if let Some(text) = part.strip_prefix(&plot_prefix) {
             let path = if text.is_empty() {
                 fig_path.to_path_buf()

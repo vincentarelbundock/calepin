@@ -32,7 +32,7 @@ use anyhow::{Context, Result};
 use std::path::Path;
 
 use super::subprocess::SubprocessSession;
-use super::{build_payload, make_sentinel, PLOT_PATH_HELPER_MARKER, PY_PLOT_INDEX_HELPER};
+use super::{build_payload, make_sentinel};
 use crate::utils::process;
 use crate::utils::tools;
 
@@ -40,7 +40,7 @@ use crate::utils::tools;
 /// Sets up a read-eval loop that reads sentinel-delimited code blocks from stdin,
 /// executes them with output/warning/error/plot capture, and writes
 /// sentinel-delimited results to stdout.
-const PYTHON_BOOTSTRAP_TEMPLATE: &str = r#"
+const PYTHON_BOOTSTRAP: &str = r#"
 import sys, io, os, json, tempfile, traceback
 
 # Force non-interactive matplotlib backend before any user code can import it.
@@ -60,7 +60,13 @@ def _calepin_matplotlib_in_use():
 # the way a real script or notebook cell would.
 _globals = {"__builtins__": __import__("builtins"), "__name__": "__main__"}
 
-__CALEPIN_PLOT_PATH_HELPER__
+def _calepin_plot_path(base, index):
+    if index <= 1:
+        return base
+    root, ext = os.path.splitext(base)
+    if root.endswith("-1"):
+        root = root[:-2]
+    return f"{root}-{index}{ext}"
 
 def _calepin_format_exc():
     # Strip the bootstrap's own frame (compiled with filename "<string>" since
@@ -310,13 +316,6 @@ while True:
     print(f"{sentinel}_DONE", flush=True)
 "#;
 
-/// The bootstrap script actually sent to the subprocess: the template with
-/// the shared plot-path helper spliced in.
-pub(crate) fn python_bootstrap_script() -> String {
-    PYTHON_BOOTSTRAP_TEMPLATE.replace(PLOT_PATH_HELPER_MARKER, PY_PLOT_INDEX_HELPER)
-}
-
-/// RAII guard for the Python subprocess.
 pub struct PythonSession {
     proc: SubprocessSession,
 }
@@ -329,7 +328,7 @@ impl PythonSession {
     ) -> Result<Self> {
         process::validate_python_interpreter(program, "start Python", Some(&tools::PYTHON))
             .context("Failed to start Python")?;
-        let bootstrap = python_bootstrap_script();
+        let bootstrap = PYTHON_BOOTSTRAP;
         // No `-s` and no PYTHONNOUSERSITE: both hide the per-user site
         // directory, so a package installed with `pip install --user` (the
         // normal outcome outside a virtualenv) would be importable in the
@@ -337,7 +336,7 @@ impl PythonSession {
         // stream unbuffered; PYTHONDONTWRITEBYTECODE only avoids .pyc litter.
         let proc = SubprocessSession::spawn(
             program,
-            &["-u", "-c", &bootstrap],
+            &["-u", "-c", bootstrap],
             &[("PYTHONDONTWRITEBYTECODE", "1")],
             cwd,
             timeout,
@@ -391,7 +390,7 @@ mod tests {
 
     #[test]
     fn python_bootstrap_is_valid_python() {
-        let bootstrap = python_bootstrap_script();
+        let bootstrap = PYTHON_BOOTSTRAP;
         let status = std::process::Command::new("python3")
             .args([
                 "-c",

@@ -55,7 +55,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install Python engine dependencies
-        run: pip install --upgrade matplotlib jupyter_client
+        run: pip install --upgrade matplotlib jupyter_client nbformat ipykernel
 
       # The `sh` engine is a Jupyter kernel like any other non-native
       # language, so tests that use an `sh` chunk need the kernel installed
@@ -90,6 +90,9 @@ jobs:
 
       - name: make test
         run: make test
+
+      - name: Check notebook export and standalone Typst package
+        run: python calepin/tests/notebooks.py
 
   # Lightweight cross-platform check: builds and runs the unit/integration
   # suite without any external engine installed, so every test that needs

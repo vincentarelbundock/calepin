@@ -1,10 +1,10 @@
-#import "../core/assets.typ": _resolve-asset-href
+#import "../reader/media.typ"
 #import "../core/config.typ": _runtime-config
 #import "../core/results.typ": _result-chunk
 #import "../core/css.typ": _append-css, _css-decl
 #import "../core/target.typ": _is-html
 #import "code.typ" as codemod
-#import "result-support.typ": _artifact-path, _attach-label, _attach-labels
+#import "result-support.typ": _attach-label, _attach-labels
 #import "result-support.typ": _crossref-labels-for, _select-representation
 
 #let _html-themed-raw-block = codemod._html-themed-raw-block
@@ -70,7 +70,7 @@
   }
 }
 
-// `fig-cap-location` round-trips through `results.json` as a plain string
+// `fig-cap-location` round-trips through `results.ipynb` as a plain string
 // (Typst's query pass serializes an alignment the same way it serializes
 // `fig-align`), so a value that reached here through `_merge-result-options`
 // needs converting back to a real alignment before `figure.caption` sees it.
@@ -320,7 +320,7 @@
 
 // Rust flattens a content-valued option (`fig-caption`, `fig-alt-text`,
 // `fig-subcaptions`, `tbl-caption`, `lst-caption`) to plain text before
-// storing it, since `results.json` is JSON and cannot carry a Typst content
+// storing it, since `results.ipynb` is JSON and cannot carry a Typst content
 // tree. That flattened form is only correct for an option that was never
 // visible to Typst in the first place: one set in a `#|` fenced-block header,
 // which Typst does not parse beyond `label`. A call-site value
@@ -412,15 +412,7 @@
 
 #let _display-selection(item) = {
   let data = item.at("data", default: (:))
-  _select-representation(data)
-}
-
-#let _typst-source-value(value) = {
-  if type(value) == dictionary and value.at("path", default: none) != none {
-    read(_artifact-path(value), encoding: "utf8")
-  } else {
-    value
-  }
+  _select-representation(data, preferred: item.at("metadata", default: (:)).at("calepin_mime", default: none))
 }
 
 // PDF figures render fine on the paged target (Typst's own `image()` embeds
@@ -556,13 +548,13 @@
 #let _grid-image(item, figure-opts) = {
   let selected = _display-selection(item)
   let value = selected.value
-  let artifact-path = _artifact-path(value)
-  let html-path = _resolve-asset-href(artifact-path)
+  let src = media.source(selected.mime, value, _is-html())
+
   let alt = if figure-opts.alt == none { "" } else { figure-opts.alt }
   if _is-html() {
-    _html-image(html-path, 100%, figure-opts.height, figure-opts.responsive, center, alt)
+    _html-image(src, 100%, figure-opts.height, figure-opts.responsive, center, alt)
   } else {
-    image(artifact-path, width: 100%, height: figure-opts.height, alt: alt)
+    image(src, format: media.formats.at(selected.mime), width: 100%, height: figure-opts.height, alt: alt)
   }
 }
 
@@ -714,8 +706,8 @@
     )
   }
   if _is-image-mime(mime) {
-    let artifact-path = _artifact-path(value)
-    let html-path = _resolve-asset-href(artifact-path)
+    let src = media.source(selected.mime, value, _is-html())
+
     let display-width = if figure-opts.width == auto and figure-opts.responsive == true {
       100%
     } else {
@@ -723,7 +715,7 @@
     }
     let alt = if figure-opts.alt == none { "" } else { figure-opts.alt }
     if _is-html() and figure-opts.caption != none {
-      let img = _html-captioned-image(html-path, figure-opts.height, alt)
+      let img = _html-captioned-image(src, figure-opts.height, alt)
       let fig = if fig-labels.len() > 0 {
         figure(
           img,
@@ -754,7 +746,7 @@
     }
     let img = if _is-html() {
       _html-image(
-        html-path,
+        src,
         display-width,
         figure-opts.height,
         figure-opts.responsive,
@@ -763,7 +755,7 @@
       )
     } else {
       image(
-        artifact-path,
+        src, format: media.formats.at(selected.mime),
         width: display-width,
         height: figure-opts.height,
         alt: alt,
@@ -771,7 +763,7 @@
     }
     _finalize-figure-content(img, label, fig-labels, figure-opts, anchor)
   } else if mime == "text/x-typst" {
-    _eval-typst(_typst-source-value(value), opts)
+    _eval-typst(value, opts)
   } else if mime == "application/json" {
     _output-block(repr(value), kind: "result")
   } else {
@@ -844,7 +836,7 @@
   } else if item-type == "display" or item-type == "result" {
     let selected = _display-selection(item)
     if selected != none and selected.mime == "text/x-typst" {
-      _typst-source-value(selected.value)
+      selected.value
     } else {
       none
     }

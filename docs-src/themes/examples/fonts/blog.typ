@@ -22,29 +22,10 @@
       none
     } else {
       let stem = path.slice(0, path.len() - 4)
-      let results-path = "/.calepin/" + stem + "/results.json"
-      let results-doc = json(results-path)
-      let image-paths = ()
-      for (_, chunk) in results-doc.at("chunks", default: (:)).pairs() {
-        for item in chunk.at("items", default: ()) {
-          let data = item.at("data", default: none)
-          if type(data) == dictionary {
-            for (mime, value) in data.pairs() {
-              if type(mime) == str and mime.starts-with("image/") {
-                let image-path = value.at("path", default: none)
-                if type(image-path) == str {
-                  image-paths.push(image-path)
-                }
-              }
-            }
-          }
-        }
-      }
-      if image-paths.len() == 0 {
-        none
-      } else {
-        image-paths.first()
-      }
+      let results-path = "/.calepin/" + stem + "/results.ipynb"
+      let book = calepin.notebook.load(json(results-path))
+      calepin.notebook.thumbnail(book, width: 1.2cm,
+        alt: _meta(page, "title", default: "Post thumbnail"))
     }
   }
 }
@@ -82,7 +63,9 @@
     for (index, page) in items.enumerate() {
       let thumbnail = _listing-thumbnail(page)
       let date = _meta(page, "date", default: "")
-      if thumbnail != none {
+      if type(thumbnail) == content {
+        cells.push(thumbnail)
+      } else if thumbnail != none {
         cells.push(image(_listing-asset(thumbnail), width: 1.2cm, alt: _meta(page, "title", default: "Post thumbnail")))
       } else {
         cells.push([])

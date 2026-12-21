@@ -186,12 +186,12 @@ mod tests {
     fn request_relative_path_accepts_root_relative_assets() {
         assert_eq!(
             crate::utils::static_files::request_relative_path(
-                "/.calepin/paper/figures/fig%2Ddemo.svg?cache=1",
+                "/assets/paper/figures/fig%2Ddemo.svg?cache=1",
                 None,
                 false
             )
             .unwrap(),
-            PathBuf::from(".calepin")
+            PathBuf::from("assets")
                 .join("paper")
                 .join("figures")
                 .join("fig-demo.svg")
@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn asset_server_serves_root_relative_files() {
         let dir = tempfile::tempdir().unwrap();
-        let figures = dir.path().join(".calepin/paper/figures");
+        let figures = dir.path().join("assets/paper/figures");
         std::fs::create_dir_all(&figures).unwrap();
         std::fs::write(figures.join("fig-demo.svg"), "<svg></svg>").unwrap();
         let stop = Arc::new(AtomicBool::new(false));
@@ -230,7 +230,7 @@ mod tests {
         let mut stream = TcpStream::connect(address).unwrap();
 
         stream
-            .write_all(b"GET /.calepin/paper/figures/fig-demo.svg HTTP/1.1\r\n\r\n")
+            .write_all(b"GET /assets/paper/figures/fig-demo.svg HTTP/1.1\r\n\r\n")
             .unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
@@ -298,7 +298,13 @@ mod tests {
         let server = start(dir.path().to_path_buf(), Arc::clone(&stop)).unwrap();
         let address = server.base_url().strip_prefix("http://").unwrap();
 
-        for target in ["/.calepin/config.toml", "/.git/config", "/.env"] {
+        std::fs::write(dir.path().join(".calepin/results.ipynb"), "private").unwrap();
+        for target in [
+            "/.calepin/results.ipynb",
+            "/.calepin/config.toml",
+            "/.git/config",
+            "/.env",
+        ] {
             let mut stream = TcpStream::connect(address).unwrap();
             stream
                 .write_all(format!("GET {target} HTTP/1.1\r\n\r\n").as_bytes())

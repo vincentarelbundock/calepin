@@ -1,27 +1,12 @@
-#let _select-representation(data) = {
-  for mime in (
-    "image/svg+xml",
-    "image/png",
-    "image/jpeg",
-    "application/pdf",
-    "text/x-typst",
-    "text/plain",
-    "application/json",
-  ) {
-    let value = data.at(mime, default: none)
-    if value != none {
-      return (mime: mime, value: value)
-    }
-  }
-  none
-}
+#import "../reader/media.typ"
+#import "../core/target.typ": _is-html
 
-#let _artifact-path(value) = {
-  if type(value) == dictionary {
-    value.at("path")
-  } else {
-    value
+#let _select-representation(data, preferred: none) = {
+  let mime = media.select(data, _is-html(), preferred: preferred)
+  if mime == none {
+    mime = ("application/pdf", "text/x-typst", "text/plain", "application/json").find(key => key in data)
   }
+  if mime != none { (mime: mime, value: data.at(mime)) }
 }
 
 #let _attach-label(content, id) = [

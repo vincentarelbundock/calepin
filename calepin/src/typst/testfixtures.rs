@@ -66,8 +66,7 @@ pub fn layout(root: &Path) -> LayoutPaths {
         input_rel: PathBuf::from("paper.typ"),
         render_input: PathBuf::from("paper.typ"),
         work_dir: root.to_path_buf(),
-        results_path: artifact_dir.join("results.json"),
-        figures_dir: artifact_dir.join("figures"),
+        results_path: artifact_dir.join("results.ipynb"),
         artifact_dir,
     }
 }

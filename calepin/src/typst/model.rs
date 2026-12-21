@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::typst::paths::ENTRY_FILE_NAMES;
 
-pub const RESULT_SCHEMA_VERSION: u8 = 3;
+pub const RESULT_SCHEMA_VERSION: u8 = 1;
 pub const DEFAULT_FIG_DEVICE_FORMAT: &str = "svg";
 pub const DEFAULT_FIG_DEVICE_DPI: u32 = 150;
 pub const DEFAULT_FIG_DEVICE_WIDTH: f64 = 6.0;
@@ -394,10 +394,6 @@ impl FigureSpec {
     pub fn numbered_filename(&self, label: &str) -> String {
         format!("{}-1.{}", artifact_label_stem(label), self.extension())
     }
-
-    pub fn artifact_filename(&self, label: &str) -> String {
-        format!("{}.{}", artifact_label_stem(label), self.extension())
-    }
 }
 
 fn validate_figure_format(format: &str) -> Result<()> {
@@ -443,7 +439,6 @@ pub enum ResultItemType {
 pub enum ResultItemName {
     Stdout,
     Stderr,
-    Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -453,23 +448,17 @@ pub enum DiagnosticLevel {
     Message,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResultItem {
-    #[serde(rename = "type")]
+    pub execution_count: Option<u64>,
     pub item_type: ResultItemType,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<ResultItemName>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<DiagnosticLevel>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_name: Option<String>,
     pub traceback: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<MimeData>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, Value>,
 }
 
@@ -477,10 +466,12 @@ impl Default for ResultItem {
     fn default() -> Self {
         Self {
             item_type: ResultItemType::Display,
+            execution_count: None,
             name: None,
             text: None,
             level: None,
             message: None,
+            error_name: None,
             traceback: None,
             data: None,
             metadata: BTreeMap::new(),
@@ -518,7 +509,6 @@ impl ResultItem {
     pub fn error(message: impl Into<String>) -> Self {
         Self {
             item_type: ResultItemType::Error,
-            name: Some(ResultItemName::Error),
             message: Some(message.into()),
             ..Self::default()
         }
@@ -537,7 +527,7 @@ impl ResultItem {
 
 pub type MimeData = IndexMap<String, Value>;
 
-/// Serialized form of a routed cross-reference label, written into results.json
+/// Serialized form of a routed cross-reference label, written into results.ipynb
 /// and read back by the Typst runtime. `kind` is one of "fig" | "tbl" | "lst".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrossrefLabelDoc {
@@ -545,24 +535,14 @@ pub struct CrossrefLabelDoc {
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChunkResultDocument {
     pub label: String,
     pub engine: EngineName,
-    /// Canonical executable source after fence/header normalization. The
-    /// Typst runtime uses this for echoing and falls back for schema-v1 files
-    /// written by older Calepin versions.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
     pub status: ChunkStatus,
-    #[serde(rename = "options")]
     pub display_options: DisplayOptions,
     pub items: Vec<ResultItem>,
-    #[serde(
-        rename = "crossref-labels",
-        default,
-        skip_serializing_if = "Vec::is_empty"
-    )]
     pub crossref_labels: Vec<CrossrefLabelDoc>,
 }
 
@@ -580,18 +560,6 @@ pub enum ChunkStatus {
     Unavailable,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ResultsDocument {
-    pub schema: u8,
-    pub calepin_version: String,
-    pub input: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub generation: String,
-    #[serde(default)]
-    pub store: serde_json::Map<String, Value>,
-    pub chunks: IndexMap<String, ChunkResultDocument>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayoutPaths {
     pub root: PathBuf,
@@ -601,7 +569,6 @@ pub struct LayoutPaths {
     pub work_dir: PathBuf,
     pub artifact_dir: PathBuf,
     pub results_path: PathBuf,
-    pub figures_dir: PathBuf,
 }
 
 impl LayoutPaths {
@@ -701,10 +668,15 @@ mod tests {
                 name: "fig-x".to_string(),
             }],
         };
-        let json = serde_json::to_string(&doc).unwrap();
-        assert!(json.contains(r#""crossref-labels""#), "{json}");
-        assert!(json.contains(r#""fig-x""#), "{json}");
-        assert!(json.contains(r#""source":"plot(x)""#), "{json}");
+        let record =
+            super::super::results::build_results_document(Path::new("paper.typ"), vec![doc])
+                .unwrap();
+        let cell = &record["cells"][0];
+        assert_eq!(
+            cell["metadata"]["calepin"]["crossref-labels"][0]["name"],
+            "fig-x"
+        );
+        assert_eq!(cell["source"], "plot(x)");
     }
 
     #[test]
@@ -729,27 +701,6 @@ mod tests {
     }
 
     #[test]
-    fn chunk_result_document_accepts_legacy_documents_without_source() {
-        let json = r#"{
-          "label":"legacy",
-          "engine":"python",
-          "status":"ok",
-          "options":{
-            "echo":true,"results":"render","warning":true,
-            "message":true,"fig-width":null,"fig-height":null,
-            "fig-align":null,"fig-responsive":null,"fig-link":null,"fig-caption":null,
-            "fig-cap-location":null,"fig-alt-text":null,"fig-subcaptions":null,
-            "fig-layout-columns":null,"fig-layout-rows":null,"kind":null
-          },
-          "items":[]
-        }"#;
-
-        let doc: ChunkResultDocument = serde_json::from_str(json).unwrap();
-        assert_eq!(doc.source, "");
-        assert_eq!(doc.label, "legacy");
-    }
-
-    #[test]
     fn result_item_constructors_populate_expected_fields() {
         let stream = ResultItem::stream(ResultItemName::Stdout, "hello");
         assert_eq!(stream.item_type, ResultItemType::Stream);
@@ -763,7 +714,6 @@ mod tests {
 
         let error = ResultItem::error("boom");
         assert_eq!(error.item_type, ResultItemType::Error);
-        assert_eq!(error.name, Some(ResultItemName::Error));
         assert_eq!(error.message.as_deref(), Some("boom"));
 
         let rich = ResultItem::rich_data(

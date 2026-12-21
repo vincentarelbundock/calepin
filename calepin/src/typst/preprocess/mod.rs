@@ -13,10 +13,9 @@ use xxhash_rust::xxh3::xxh3_64;
 use crate::config::{CalepinConfig, ExecutablePaths};
 use crate::typst::execute::{EnginePool, ExecutionConfig};
 use crate::typst::introspect::preprocess_metadata;
-use crate::typst::io::{ensure_parent, write_durably_if_changed, write_if_changed};
+use crate::typst::io::{ensure_parent, write_if_changed};
 use crate::typst::model::{
-    ChunkResultDocument, ChunkSpec, ChunkStatus, EngineName, LayoutPaths, ResultsDocument,
-    RESULT_SCHEMA_VERSION,
+    ChunkResultDocument, ChunkSpec, ChunkStatus, EngineName, LayoutPaths, RESULT_SCHEMA_VERSION,
 };
 use crate::typst::paths::{
     artifact_reference, project_relative_path, resolve_layout, resolve_layout_in_dir, slash_path,
@@ -36,7 +35,7 @@ use crate::utils::progress::Progress;
 
 const PAGE_META_FILE: &str = "page-meta.json";
 const EXPANSION_MANIFEST_FILE: &str = "expansion.json";
-const EXPANSION_MANIFEST_SCHEMA: u8 = 1;
+const EXPANSION_MANIFEST_SCHEMA: u8 = 2;
 
 use fingerprint::{
     preprocess_cache_hit, preprocess_fingerprint, write_preprocess_fingerprint,
@@ -120,6 +119,7 @@ struct ExpansionManifest {
     schema: u8,
     fingerprint: u64,
     generation: String,
+    record_hash: u64,
     completed_store: serde_json::Map<String, Value>,
     stabilized_chunks: Vec<ChunkSpec>,
     writers: std::collections::BTreeMap<String, String>,
@@ -166,7 +166,20 @@ pub fn preprocess_cached_output(plan: PreprocessPlan) -> PreprocessOutput {
 }
 
 pub fn refresh_cached_preprocess_output(plan: PreprocessPlan) -> Result<PreprocessOutput> {
-    refresh_cached_results_metadata(&plan.layout.results_path, &plan.chunks)?;
+    let mut manifest =
+        read_expansion_manifest(&plan.layout).context("missing expansion manifest")?;
+    let hash = refresh_cached_results_metadata(
+        &plan.layout.results_path,
+        &plan.chunks,
+        manifest.record_hash,
+    )?;
+    if hash != manifest.record_hash {
+        manifest.record_hash = hash;
+        write_if_changed(
+            &expansion_manifest_path(&plan.layout),
+            serde_json::to_vec_pretty(&manifest)?,
+        )?;
+    }
     let _ = fs::remove_file(&plan.query_store_path);
     write_notebook_binding(&plan.layout, &plan.raw_languages)?;
     if !plan.quiet && plan.status {
@@ -407,12 +420,14 @@ fn expansion_manifest_path(layout: &LayoutPaths) -> PathBuf {
 fn write_expansion_manifest(
     plan: &PreprocessPlan,
     generation: &str,
+    record_hash: u64,
     completed_store: &serde_json::Map<String, Value>,
 ) -> Result<()> {
     let manifest = ExpansionManifest {
         schema: EXPANSION_MANIFEST_SCHEMA,
         fingerprint: plan.fingerprint,
         generation: generation.to_string(),
+        record_hash,
         completed_store: completed_store.clone(),
         stabilized_chunks: plan.chunks.clone(),
         writers: writer_provenance(&plan.chunks),
@@ -531,21 +546,24 @@ fn apply_expansion_cache(plan: &mut PreprocessPlan) -> Result<bool> {
         return Ok(false);
     }
 
-    let results = fs::read_to_string(&plan.layout.results_path)
+    let valid = fs::read(&plan.layout.results_path)
         .ok()
-        .and_then(|text| serde_json::from_str::<ResultsDocument>(&text).ok());
-    let Some(results) = results else {
-        restore_initial_query_state(plan)?;
-        return Ok(false);
-    };
-    if results.schema != RESULT_SCHEMA_VERSION
-        || results.generation != manifest.generation
-        || results.store != manifest.completed_store
-        || results.chunks.len() != parsed_chunks.len()
-        || parsed_chunks
-            .iter()
-            .any(|chunk| !results.chunks.contains_key(&chunk.label))
-    {
+        .filter(|bytes| xxh3_64(bytes) == manifest.record_hash)
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|record| {
+            let meta = &record["metadata"]["calepin"];
+            record["nbformat"] == 4
+                && meta["schema"] == RESULT_SCHEMA_VERSION
+                && meta["generation"] == manifest.generation
+                && meta["store"].as_object() == Some(&manifest.completed_store)
+                && record["cells"].as_array().is_some_and(|cells| {
+                    cells.len() == parsed_chunks.len()
+                        && cells.iter().zip(&parsed_chunks).all(|(cell, chunk)| {
+                            cell["metadata"]["calepin"]["label"] == chunk.label
+                        })
+                })
+        });
+    if !valid {
         restore_initial_query_state(plan)?;
         return Ok(false);
     }
@@ -783,10 +801,6 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         .prefix("calepin-figures-")
         .tempdir()
         .context("failed to create temporary figures directory")?;
-    let staged_figures_dir = staged.path().join("figures");
-    std::fs::create_dir_all(&staged_figures_dir)
-        .with_context(|| format!("failed to create {}", staged_figures_dir.display()))?;
-
     ensure_execute_dir(&plan.cwd)?;
     let execution_config = ExecutionConfig {
         cwd: plan.cwd.clone(),
@@ -824,7 +838,7 @@ pub fn execute_preprocess_plan_with_chunk_progress(
                 chunk.label
             ));
         }
-        let result = execute_chunk_live(&mut pool, &chunk, &staged_figures_dir, &plan.layout)?;
+        let result = pool.execute_chunk(&chunk, staged.path())?;
         if let Some(progress) = &progress {
             progress.inc(1);
         }
@@ -920,7 +934,6 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         })
         .count();
 
-    publish_staged_figures(&staged_figures_dir, &plan.layout.figures_dir)?;
     let completed_store = pool.store().clone();
     let generation = completed_generation(plan.fingerprint, &completed_store)?;
     let document = build_results_document_with_store(
@@ -932,13 +945,13 @@ pub fn execute_preprocess_plan_with_chunk_progress(
     // Publish results before the wrapper. The wrapper carries the same
     // generation and refuses to render against a mismatched results snapshot,
     // so an active Typst watcher cannot publish a mixed build.
-    write_results(&plan.layout.results_path, &document)?;
+    let record_hash = write_results(&plan.layout.results_path, &document)?;
     plan.store = Value::Object(completed_store.clone());
     plan.raw_languages = raw_languages_for_chunks(&plan.chunks);
     write_final_render_wrapper(&mut plan, &generation)?;
     let _ = fs::remove_file(&plan.query_store_path);
     write_notebook_binding(&plan.layout, &plan.raw_languages)?;
-    write_expansion_manifest(&plan, &generation, &completed_store)?;
+    write_expansion_manifest(&plan, &generation, record_hash, &completed_store)?;
     write_preprocess_fingerprint(&plan.layout, plan.fingerprint)?;
     if plan.sync_pages {
         if let Err(error) = write_page_sync(&plan.executables.typst, &plan.layout, &plan.chunks) {
@@ -1042,35 +1055,6 @@ pub fn read_page_meta_in_dir(
         .filter(|value| !value.is_null())
 }
 
-fn execute_chunk_live(
-    pool: &mut EnginePool,
-    chunk: &ChunkSpec,
-    execution_figures_dir: &Path,
-    layout: &LayoutPaths,
-) -> Result<ChunkResultDocument> {
-    pool.execute_chunk(chunk, execution_figures_dir, |path| {
-        execution_artifact_reference(
-            &layout.root,
-            execution_figures_dir,
-            &layout.figures_dir,
-            path,
-        )
-    })
-}
-
-fn execution_artifact_reference(
-    root: &Path,
-    execution_figures_dir: &Path,
-    final_figures_dir: &Path,
-    path: &Path,
-) -> Result<String> {
-    let final_path = path
-        .strip_prefix(execution_figures_dir)
-        .map(|relative| final_figures_dir.join(relative))
-        .unwrap_or_else(|_| path.to_path_buf());
-    artifact_reference(root, &final_path)
-}
-
 fn display_input(plan: &PreprocessPlan) -> String {
     display_input_path(&plan.layout, plan.display_root.as_deref())
 }
@@ -1079,90 +1063,6 @@ fn display_input_path(layout: &LayoutPaths, display_root: Option<&Path>) -> Stri
     project_relative_path(display_root.unwrap_or(&layout.root), &layout.input)
 }
 
-fn publish_staged_figures(staged: &Path, final_dir: &Path) -> Result<()> {
-    if !staged.exists() {
-        return Ok(());
-    }
-
-    for entry in
-        std::fs::read_dir(staged).with_context(|| format!("failed to read {}", staged.display()))?
-    {
-        let entry = entry.with_context(|| format!("failed to read {}", staged.display()))?;
-        let path = entry.path();
-        let target = final_dir.join(entry.file_name());
-        let source_is_dir = entry
-            .file_type()
-            .with_context(|| format!("failed to stat {}", path.display()))?
-            .is_dir();
-        remove_mismatched_figure_target(&target, source_is_dir)?;
-        if source_is_dir {
-            publish_staged_figures(&path, &target)?;
-        } else {
-            publish_staged_file(&path, &target)?;
-        }
-    }
-
-    prune_stale_figures(staged, final_dir)?;
-    Ok(())
-}
-
-fn remove_mismatched_figure_target(target: &Path, source_is_dir: bool) -> Result<()> {
-    let metadata = match std::fs::symlink_metadata(target) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to stat {}", target.display()))
-        }
-    };
-    let target_is_dir = metadata.file_type().is_dir();
-    if source_is_dir == target_is_dir {
-        return Ok(());
-    }
-    remove_figure_artifact(target, target_is_dir)
-}
-
-fn prune_stale_figures(staged: &Path, final_dir: &Path) -> Result<()> {
-    let entries = match std::fs::read_dir(final_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to read {}", final_dir.display()))
-        }
-    };
-    for entry in entries {
-        let entry = entry.with_context(|| format!("failed to read {}", final_dir.display()))?;
-        if staged.join(entry.file_name()).exists() {
-            continue;
-        }
-        let path = entry.path();
-        let is_dir = entry
-            .file_type()
-            .with_context(|| format!("failed to stat {}", path.display()))?
-            .is_dir();
-        remove_figure_artifact(&path, is_dir)?;
-    }
-    Ok(())
-}
-
-fn remove_figure_artifact(path: &Path, is_dir: bool) -> Result<()> {
-    if is_dir {
-        std::fs::remove_dir_all(path)
-    } else {
-        std::fs::remove_file(path)
-    }
-    .with_context(|| format!("failed to remove stale figure {}", path.display()))
-}
-
-/// Publish one chunk artifact: a figure, or the `.typ` file holding a
-/// `results: "typst"` output. A cache hit reuses these without reading them, so
-/// a damaged one would silently drop output from the document.
-fn publish_staged_file(source: &Path, target: &Path) -> Result<()> {
-    let bytes = std::fs::read(source)
-        .with_context(|| format!("failed to read staged figure {}", source.display()))?;
-    write_durably_if_changed(target, bytes)
-}
-
-/// Resolve externally initialized store values.
 fn resolve_store(
     config_store: &std::collections::BTreeMap<String, toml::Value>,
     overrides: &serde_json::Map<String, serde_json::Value>,
@@ -1772,85 +1672,6 @@ mod tests {
         )
         .unwrap();
         assert_ne!(default_asset_dir, custom_asset_dir);
-    }
-
-    #[test]
-    fn execution_artifacts_reference_final_figures_dir() {
-        let root = tempfile::tempdir().unwrap();
-        let staged = tempfile::tempdir().unwrap();
-        let final_figures_dir = root.path().join(".calepin/paper/figures");
-        let staged_artifact = staged.path().join("answer.svg");
-
-        assert_eq!(
-            execution_artifact_reference(
-                root.path(),
-                staged.path(),
-                &final_figures_dir,
-                &staged_artifact,
-            )
-            .unwrap(),
-            "/.calepin/paper/figures/answer.svg"
-        );
-    }
-
-    #[test]
-    fn publish_staged_figures_copies_into_final_dir() {
-        let staged = tempfile::tempdir().unwrap();
-        let final_dir = tempfile::tempdir().unwrap();
-        let staged_figures = staged.path().join("figures");
-        std::fs::create_dir_all(staged_figures.join("nested")).unwrap();
-        std::fs::write(staged_figures.join("answer.svg"), "<svg>answer</svg>").unwrap();
-        std::fs::write(
-            staged_figures.join("nested/detail.svg"),
-            "<svg>detail</svg>",
-        )
-        .unwrap();
-
-        publish_staged_figures(&staged_figures, final_dir.path()).unwrap();
-
-        assert_eq!(
-            std::fs::read_to_string(final_dir.path().join("answer.svg")).unwrap(),
-            "<svg>answer</svg>"
-        );
-        assert_eq!(
-            std::fs::read_to_string(final_dir.path().join("nested/detail.svg")).unwrap(),
-            "<svg>detail</svg>"
-        );
-    }
-
-    #[test]
-    fn publish_staged_figures_prunes_stale_files_and_directories() {
-        let staged = tempfile::tempdir().unwrap();
-        let final_dir = tempfile::tempdir().unwrap();
-        let staged_figures = staged.path().join("figures");
-        std::fs::create_dir_all(&staged_figures).unwrap();
-        std::fs::write(staged_figures.join("current.svg"), "current").unwrap();
-        std::fs::write(final_dir.path().join("stale.svg"), "stale").unwrap();
-        std::fs::create_dir_all(final_dir.path().join("stale-nested")).unwrap();
-        std::fs::write(final_dir.path().join("stale-nested/old.svg"), "old").unwrap();
-
-        publish_staged_figures(&staged_figures, final_dir.path()).unwrap();
-
-        assert!(final_dir.path().join("current.svg").is_file());
-        assert!(!final_dir.path().join("stale.svg").exists());
-        assert!(!final_dir.path().join("stale-nested").exists());
-    }
-
-    #[test]
-    fn publish_staged_figures_replaces_mismatched_artifact_types() {
-        let staged = tempfile::tempdir().unwrap();
-        let final_dir = tempfile::tempdir().unwrap();
-        let staged_figures = staged.path().join("figures");
-        std::fs::create_dir_all(staged_figures.join("now-dir")).unwrap();
-        std::fs::write(staged_figures.join("now-dir/current.svg"), "current").unwrap();
-        std::fs::write(staged_figures.join("now-file.svg"), "current").unwrap();
-        std::fs::write(final_dir.path().join("now-dir"), "old file").unwrap();
-        std::fs::create_dir_all(final_dir.path().join("now-file.svg")).unwrap();
-
-        publish_staged_figures(&staged_figures, final_dir.path()).unwrap();
-
-        assert!(final_dir.path().join("now-dir/current.svg").is_file());
-        assert!(final_dir.path().join("now-file.svg").is_file());
     }
 
     #[test]

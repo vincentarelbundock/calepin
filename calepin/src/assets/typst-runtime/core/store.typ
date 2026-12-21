@@ -21,10 +21,10 @@
     json(store-path)
   } else {
     let document = _results-document(config: runtime-config)
-    if document == none or document.at("schema", default: 1) == 1 {
+    if document == none {
       (:)
     } else {
-      document.at("store", default: (:))
+      document.metadata.calepin.at("store", default: (:))
     }
   }
 }

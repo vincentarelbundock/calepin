@@ -346,6 +346,78 @@ fn find_entry_files_within_depth(root: &Path, max_depth: Option<usize>) -> Resul
     Ok(entry_files)
 }
 
+fn single_document(
+    input: PathBuf,
+    common: crate::cli::CommonArgs,
+    force: bool,
+) -> PreprocessOptions {
+    PreprocessOptions {
+        input,
+        root: common.root,
+        execute_dir: common.execute_dir,
+        config: common.config,
+        display_root: None,
+        quiet: common.quiet,
+        status: true,
+        progress: true,
+        timeout: common.timeout,
+        sync_pages: false,
+        theme: None,
+        fallback_theme: crate::theme::ThemeSelection::Default,
+        html_syntax_theme: None,
+        asset_dir: None,
+        config_overrides: common.sets,
+        force,
+    }
+}
+
+pub fn handle_export(args: crate::cli::ExportArgs) -> Result<()> {
+    use super::preprocess::{
+        prepare_preprocess_plan, preprocess_plan_cache_hit, refresh_cached_preprocess_output,
+    };
+    set_quiet(args.common.quiet);
+    set_strict(args.common.strict);
+    let target = args
+        .output
+        .unwrap_or_else(|| args.input.with_extension("ipynb"));
+    anyhow::ensure!(
+        args.input.extension().is_some_and(|v| v == "typ")
+            && target.extension().is_some_and(|v| v == "ipynb"),
+        "export expects a .typ input and an .ipynb output"
+    );
+    let keep = args.common.keep_intermediates;
+    let mut plan = prepare_preprocess_plan(single_document(args.input, args.common, false))?;
+    let layout = plan.layout.clone();
+    let result = (|| -> Result<()> {
+        anyhow::ensure!(preprocess_plan_cache_hit(&mut plan)?,
+            "missing, modified or stale notebook. Run `calepin compile` with the same options first");
+        refresh_cached_preprocess_output(plan)?;
+        super::io::ensure_parent(&target)?;
+        let parent = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        io::copy(&mut fs::File::open(&layout.results_path)?, &mut temp)?;
+        temp.as_file().sync_all()?;
+        if args.force {
+            temp.persist(&target)?;
+        } else {
+            temp.persist_noclobber(&target).with_context(|| {
+                format!(
+                    "cannot export to {} (use --force to replace an existing notebook)",
+                    target.display()
+                )
+            })?;
+        }
+        Ok(())
+    })();
+    if !keep {
+        super::paths::remove_entry_files(&layout);
+    }
+    result
+}
+
 pub fn handle_compile(args: CompileArgs) -> Result<()> {
     set_quiet(args.common.quiet);
     set_strict(args.common.strict);
@@ -374,24 +446,7 @@ pub fn handle_compile(args: CompileArgs) -> Result<()> {
     let format = args.format.map(OutputFormat::try_from).transpose()?;
     let keep_intermediates = args.common.keep_intermediates;
     let mut site_context = SiteContextInput::default();
-    let output = preprocess_cached(PreprocessOptions {
-        input: args.input,
-        root: args.common.root,
-        execute_dir: args.common.execute_dir,
-        config: args.common.config,
-        display_root: None,
-        quiet: args.common.quiet,
-        status: true,
-        progress: true,
-        timeout: args.common.timeout,
-        sync_pages: false,
-        theme: None,
-        fallback_theme: crate::theme::ThemeSelection::Default,
-        html_syntax_theme: None,
-        asset_dir: None,
-        config_overrides: args.common.sets,
-        force: args.force,
-    })?;
+    let output = preprocess_cached(single_document(args.input, args.common, args.force))?;
     let panic_guard =
         crate::typst::paths::EntryFilePanicGuard::new(&output.layout, keep_intermediates);
     // The HTML theme step reuses the merged document variables (config < setup
@@ -508,7 +563,7 @@ mod tests {
     fn clean_preserves_config_toml_inside_calepin_dir() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join(".calepin/paper")).unwrap();
-        fs::write(dir.path().join(".calepin/paper/results.json"), "{}").unwrap();
+        fs::write(dir.path().join(".calepin/paper/results.ipynb"), "{}").unwrap();
         fs::write(dir.path().join(".calepin/config.toml"), "[executables]\n").unwrap();
 
         handle_clean(CleanArgs {

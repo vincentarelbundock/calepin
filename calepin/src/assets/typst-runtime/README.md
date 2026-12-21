@@ -5,6 +5,9 @@ The embedded Typst runtime is copied to `.calepin/runtime/`, with a generated
 must explicitly import the modules they depend on; sibling imports in the facade
 do not share scope across modules.
 
+The `reader/` package reads standalone notebooks and supplies shared MIME selection
+and binary decoding. The CLI bundles its WASM codec and license alongside the Typst modules.
+
 1. Generated syntax theme prelude
    - Syntax highlighting themes for input/output code blocks, generated from
      `src/syntax_theme.rs`

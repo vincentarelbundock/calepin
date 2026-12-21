@@ -173,7 +173,7 @@ pub fn resolve_layout_in_dir(
         })?;
     let stem = input_stem(&input_rel)?;
     let base = root_abs.join(artifact_dir).join(&stem);
-    let results_path = base.join("results.json");
+    let results_path = base.join("results.ipynb");
     let work_dir = input_abs
         .parent()
         .map(Path::to_path_buf)
@@ -187,7 +187,6 @@ pub fn resolve_layout_in_dir(
         work_dir,
         artifact_dir: base.clone(),
         results_path,
-        figures_dir: base.join("figures"),
     })
 }
 
@@ -267,11 +266,7 @@ mod tests {
         assert_eq!(layout.artifact_root(), root.join(".calepin"));
         assert_eq!(
             layout.results_path,
-            root.join(".calepin/chapters/intro/results.json")
-        );
-        assert_eq!(
-            layout.figures_dir,
-            root.join(".calepin/chapters/intro/figures")
+            root.join(".calepin/chapters/intro/results.ipynb")
         );
     }
 
@@ -287,7 +282,7 @@ mod tests {
         assert_eq!(layout.input_rel, PathBuf::from("paper.typ"));
         assert_eq!(
             layout.results_path,
-            root.join(".calepin/paper/results.json")
+            root.join(".calepin/paper/results.ipynb")
         );
     }
 
@@ -304,9 +299,8 @@ mod tests {
         assert_eq!(layout.artifact_root(), root.join("_calepin"));
         assert_eq!(
             layout.results_path,
-            root.join("_calepin/paper/results.json")
+            root.join("_calepin/paper/results.ipynb")
         );
-        assert_eq!(layout.figures_dir, root.join("_calepin/paper/figures"));
     }
 
     #[test]
@@ -379,10 +373,10 @@ mod tests {
     #[test]
     fn artifact_refs_are_root_relative_with_slashes() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".calepin/paper/figures/fig.svg");
+        let path = dir.path().join("assets/paper/figures/fig.svg");
         assert_eq!(
             artifact_reference(dir.path(), &path).unwrap(),
-            "/.calepin/paper/figures/fig.svg"
+            "/assets/paper/figures/fig.svg"
         );
     }
 
@@ -403,10 +397,10 @@ mod tests {
     #[test]
     fn project_relative_paths_are_short_for_humans() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".calepin/paper/results.json");
+        let path = dir.path().join(".calepin/paper/results.ipynb");
         assert_eq!(
             project_relative_path(dir.path(), &path),
-            ".calepin/paper/results.json"
+            ".calepin/paper/results.ipynb"
         );
     }
 

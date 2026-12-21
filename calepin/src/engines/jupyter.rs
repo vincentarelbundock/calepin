@@ -16,12 +16,12 @@ use anyhow::{Context, Result};
 use std::path::Path;
 
 use super::subprocess::SubprocessSession;
-use super::{build_payload, make_sentinel, PLOT_PATH_HELPER_MARKER, PY_PLOT_INDEX_HELPER};
+use super::{build_payload, make_sentinel};
 use crate::utils::process;
 use crate::utils::tools;
 
-const JUPYTER_BRIDGE_TEMPLATE: &str = r#"
-import sys, base64, os, traceback, re, json, signal, subprocess
+const JUPYTER_BRIDGE: &str = r#"
+import sys, traceback, re, json, signal, subprocess
 
 try:
     from jupyter_client import KernelManager
@@ -143,49 +143,10 @@ def _get_kernel(kernel_name, timeout):
             raise
     return _managers[actual]
 
-def _image_mime_for_format(fig_format):
-    return {
-        "png": "image/png",
-        "svg": "image/svg+xml",
-        "jpeg": "image/jpeg",
-        "jpg": "image/jpeg",
-    }.get(fig_format)
-
-__CALEPIN_PLOT_PATH_HELPER__
-
-def _save_image_bundle(data, fig_path, fig_format, plot_index):
-    if not fig_path:
-        return None, None
-    requested_mime = _image_mime_for_format(fig_format)
-    if not requested_mime:
-        return None, f"unsupported Jupyter figure format {fig_format}"
-    if requested_mime not in data:
-        if any(m in data for m in ("image/png", "image/svg+xml", "image/jpeg")):
-            return None, f"kernel emitted an image, but not requested format {fig_format}"
-        return None, None
-
-    raw = data[requested_mime]
-    path = _calepin_plot_path(fig_path, plot_index)
-    try:
-        if requested_mime in ("image/png", "image/jpeg"):
-            payload = base64.b64decode(raw) if isinstance(raw, str) else raw
-            with open(path, "wb") as fh:
-                fh.write(payload)
-        else:
-            svg = raw if isinstance(raw, str) else raw.decode()
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(svg)
-        if os.path.getsize(path) > 0:
-            return path, None
-        return None, "kernel emitted an empty image"
-    except Exception as save_exc:
-        return None, f"failed to save figure: {save_exc}"
-
-def _execute(kc, code, fig_path, fig_format, width, height, dpi, sentinel, timeout):
+def _execute(kc, code, sentinel, timeout):
     sep = sentinel + "_SEP"
     parts = [sentinel + "_SOURCE:" + code]
     msg_id = kc.execute(code, store_history=True)
-    plot_index = 1
 
     while True:
         try:
@@ -207,35 +168,14 @@ def _execute(kc, code, fig_path, fig_format, width, height, dpi, sentinel, timeo
                 parts.append(f"{sentinel}_{tag}:{text}")
 
         elif mtype in ("execute_result", "display_data"):
-            data = content.get("data", {})
-            image_path, image_warning = _save_image_bundle(data, fig_path, fig_format, plot_index)
-            if image_path:
-                parts.append(f"{sentinel}_PLOT:{image_path}")
-                plot_index += 1
-            elif image_warning:
-                parts.append(f"{sentinel}_WARNING:{image_warning}")
-
-            # For rich display bundles, text/plain is the fallback. If an image
-            # was captured, emitting the fallback as stream output would duplicate
-            # plot object reprs for kernels such as Julia, Python, and R.
-            #
-            # Only the image check guards this. Suppressing a result that merely
-            # matched some earlier stdout text (which is what a set of every
-            # stream text in the chunk did) discards real output: a kernel emits
-            # execute_result for a bare expression and a stream for a print, and
-            # never both for one value, so equal text means two separate
-            # outputs. `print(5)` followed by `5` lost its result that way.
-            if not image_path and "text/plain" in data:
-                text = data["text/plain"].rstrip("\n")
-                if text:
-                    parts.append(f"{sentinel}_OUTPUT:{text}")
+            bundle = dict(output_type=mtype, data=content["data"], metadata=content.get("metadata", {}),
+                          execution_count=content.get("execution_count"))
+            parts.append(f"{sentinel}_RICH:" + json.dumps(bundle, ensure_ascii=False))
 
         elif mtype == "error":
-            tb_lines = content.get("traceback", [content.get("evalue", "error")])
-            # Kernels colour tracebacks; Calepin strips terminal control
-            # from every engine's output on the Rust side.
-            tb = "\n".join(tb_lines)
-            parts.append(f"{sentinel}_ERROR:{tb}")
+            error = dict(output_type="error", ename=content.get("ename", "Error"),
+                         evalue=content.get("evalue", ""), traceback=content.get("traceback", []))
+            parts.append(f"{sentinel}_RICH:" + json.dumps(error, ensure_ascii=False))
 
         elif mtype == "status" and content.get("execution_state") == "idle":
             break
@@ -265,7 +205,7 @@ def _main():
         meta_line = lines[0].strip()
         code = "".join(lines[1:])
 
-        # META:{"kernel":"python3","fig_path":"/tmp/ch1.svg","fig_format":"svg",...}
+        # META:{"kernel":"python3","timeout":30}
         # JSON avoids corrupting paths that contain ';' or '='.
         meta = {}
         if meta_line.startswith("META:"):
@@ -280,11 +220,6 @@ def _main():
             break
 
         kernel_name = meta.get("kernel", "python3")
-        fig_path = meta.get("fig_path", "")
-        fig_format = meta.get("fig_format", "svg")
-        width = float(meta.get("width", "6"))
-        height = float(meta.get("height", "4"))
-        dpi = float(meta.get("dpi", "150"))
         # Same timeout rule as every other engine: unbounded (None -> block
         # indefinitely) unless the caller configured one. No engine-specific
         # fallback here.
@@ -294,7 +229,7 @@ def _main():
 
         try:
             km, kc = _get_kernel(kernel_name, timeout)
-            result = _execute(kc, code, fig_path, fig_format, width, height, dpi, sentinel, timeout)
+            result = _execute(kc, code, sentinel, timeout)
         except NoSuchKernel:
             sep = sentinel + "_SEP"
             result = (sentinel + "_SOURCE:" + code + "\n" + sep + "\n"
@@ -320,12 +255,6 @@ finally:
     _shutdown_all()
 "#;
 
-/// The bootstrap script actually sent to the subprocess: the template with
-/// the shared plot-path helper spliced in.
-fn jupyter_bridge_script() -> String {
-    JUPYTER_BRIDGE_TEMPLATE.replace(PLOT_PATH_HELPER_MARKER, PY_PLOT_INDEX_HELPER)
-}
-
 pub struct JupyterBridgeSession {
     proc: SubprocessSession,
 }
@@ -333,11 +262,6 @@ pub struct JupyterBridgeSession {
 pub struct JupyterCapture<'a> {
     pub kernel: &'a str,
     pub code: &'a str,
-    pub fig_path: &'a str,
-    pub fig_format: &'a str,
-    pub width: f64,
-    pub height: f64,
-    pub dpi: f64,
 }
 
 impl JupyterBridgeSession {
@@ -353,10 +277,10 @@ impl JupyterBridgeSession {
         // the per-user site directory; suppressing that directory made the
         // bridge fail to import the very package it just asked for.
         let env: Vec<(&str, &str)> = vec![("PYTHONDONTWRITEBYTECODE", "1")];
-        let bootstrap = jupyter_bridge_script();
+        let bootstrap = JUPYTER_BRIDGE;
         let mut proc = SubprocessSession::spawn(
             program,
-            &["-u", "-c", &bootstrap],
+            &["-u", "-c", bootstrap],
             &env,
             cwd,
             timeout,
@@ -395,11 +319,6 @@ impl JupyterBridgeSession {
         let payload = build_payload(
             serde_json::json!({
                 "kernel": request.kernel,
-                "fig_path": request.fig_path,
-                "fig_format": request.fig_format,
-                "width": request.width,
-                "height": request.height,
-                "dpi": request.dpi,
                 "timeout": timeout_secs,
             }),
             request.code,
@@ -437,7 +356,7 @@ mod tests {
 
     #[test]
     fn jupyter_bridge_bootstrap_is_valid_python() {
-        let bootstrap = jupyter_bridge_script();
+        let bootstrap = JUPYTER_BRIDGE;
         let status = Command::new("python3")
             .args([
                 "-c",
@@ -476,7 +395,7 @@ mod tests {
              print(ns['_resolve_kernel_name']({requested:?}))\n",
             specs.join(", ")
         );
-        let program = format!("BOOTSTRAP = {:?}\n{harness}", jupyter_bridge_script());
+        let program = format!("BOOTSTRAP = {:?}\n{harness}", JUPYTER_BRIDGE);
         let output = Command::new("python3")
             .args(["-c", &program])
             .output()
@@ -540,14 +459,11 @@ mod tests {
     }
 
     #[test]
-    fn jupyter_bridge_captures_image_bundle_without_text_fallback() {
+    fn jupyter_bridge_keeps_the_entire_image_bundle() {
         if !has_python_jupyter_kernel() {
             return;
         }
 
-        let dir = tempfile::tempdir().unwrap();
-        let fig_path = dir.path().join("bundle-1.svg");
-        let fig_path = fig_path.to_string_lossy().replace('\\', "/");
         let mut session = JupyterBridgeSession::init_with_program(
             Path::new("python3"),
             None,
@@ -563,17 +479,14 @@ display({
     "image/svg+xml": "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><circle cx='5' cy='5' r='4'/></svg>",
     "text/plain": "fallback text",
 }, raw=True)"#,
-                fig_path: &fig_path,
-                fig_format: "svg",
-                width: 6.0,
-                height: 3.708,
-                dpi: 150.0,
             })
             .unwrap();
 
-        assert!(raw.contains("_PLOT:"), "{raw}");
-        assert!(!raw.contains("_OUTPUT:fallback text"), "{raw}");
-        assert!(std::path::Path::new(&fig_path).exists());
+        assert!(raw.contains("_RICH:"), "{raw}");
+        assert!(
+            raw.contains("fallback text") && raw.contains("image/svg+xml"),
+            "{raw}"
+        );
     }
 
     #[test]
@@ -582,9 +495,6 @@ display({
             return;
         }
 
-        let dir = tempfile::tempdir().unwrap();
-        let fig_path = dir.path().join("dedup-1.svg");
-        let fig_path = fig_path.to_string_lossy().replace('\\', "/");
         let mut session = JupyterBridgeSession::init_with_program(
             Path::new("python3"),
             None,
@@ -598,15 +508,14 @@ display({
             .capture(JupyterCapture {
                 kernel: "python3",
                 code: "print(5)\n5",
-                fig_path: &fig_path,
-                fig_format: "svg",
-                width: 6.0,
-                height: 3.708,
-                dpi: 150.0,
             })
             .unwrap();
 
-        assert_eq!(raw.matches("_OUTPUT:5").count(), 2, "{raw}");
+        assert_eq!(raw.matches("_OUTPUT:5").count(), 1, "{raw}");
+        assert!(
+            raw.contains("_RICH:") && raw.contains("execute_result"),
+            "{raw}"
+        );
     }
 
     #[test]
@@ -615,11 +524,6 @@ display({
             return;
         }
 
-        let dir = tempfile::tempdir().unwrap();
-        let fig_path = dir.path().join("bundle-1.svg");
-        let second_fig_path = dir.path().join("bundle-2.svg");
-        let fig_path = fig_path.to_string_lossy().replace('\\', "/");
-        let second_fig_path = second_fig_path.to_string_lossy().replace('\\', "/");
         let mut session = JupyterBridgeSession::init_with_program(
             Path::new("python3"),
             None,
@@ -633,16 +537,9 @@ display({
                 code: r#"from IPython.display import display
 display({"image/svg+xml": "<svg xmlns='http://www.w3.org/2000/svg'><path d='M0 0L1 1'/></svg>"}, raw=True)
 display({"image/svg+xml": "<svg xmlns='http://www.w3.org/2000/svg'><path d='M1 0L0 1'/></svg>"}, raw=True)"#,
-                fig_path: &fig_path,
-                fig_format: "svg",
-                width: 6.0,
-                height: 3.708,
-                dpi: 150.0,
             })
             .unwrap();
 
-        assert_eq!(raw.matches("_PLOT:").count(), 2, "{raw}");
-        assert!(std::path::Path::new(&fig_path).exists());
-        assert!(std::path::Path::new(&second_fig_path).exists());
+        assert_eq!(raw.matches("_RICH:").count(), 2, "{raw}");
     }
 }

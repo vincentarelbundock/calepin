@@ -105,7 +105,7 @@ fn atomic_write(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
 
 /// `NamedTempFile` creates its backing file with mode 0600 so it persists
 /// with the same restrictive permissions, which leaves artifacts like
-/// `results.json` and published figures readable only by their owner.
+/// `results.ipynb` readable only by their owner.
 /// Restore the mode a plain `File::create` would have gotten: `0o666` minus
 /// the process umask.
 #[cfg(unix)]
@@ -187,7 +187,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("results.json");
+        let path = dir.path().join("results.ipynb");
 
         write_if_changed(&path, br#"{"ok":true}"#).unwrap();
 
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn temp_files_are_hidden() {
-        for target in ["results.json", ".hidden", "dir/page.html"] {
+        for target in ["results.ipynb", ".hidden", "dir/page.html"] {
             let prefix = temp_file_prefix(Path::new(target));
             assert!(prefix.starts_with('.'), "{target}: {prefix}");
             assert!(!prefix.starts_with(".."), "{target}: {prefix}");
@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn atomic_write_leaves_no_temporary_files_behind() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("results.json");
+        let target = dir.path().join("results.ipynb");
 
         write_if_changed(&target, "old").unwrap();
         write_if_changed(&target, "new").unwrap();
@@ -249,7 +249,7 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect::<Vec<_>>();
-        assert_eq!(names, vec!["results.json".to_string()]);
+        assert_eq!(names, vec!["results.ipynb".to_string()]);
     }
 
     #[test]

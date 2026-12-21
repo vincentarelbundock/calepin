@@ -15,6 +15,8 @@ inherits = "release"
 debug = true
 
 [dependencies]
+base64 = "0.22"
+sha2 = "0.10"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -49,8 +51,7 @@ rustls-native-certs = "0.8"
 [target.'cfg(windows)'.dependencies]
 self-replace = "1"
 
-# Reads the process umask so atomically-written artifacts (results.json,
-# published figures) get normal file permissions instead of the 0600 that
+# Reads the process umask so atomically-written artifacts (results.ipynb) get normal file permissions instead of the 0600 that
 # `tempfile::NamedTempFile` persists with. See typst/io.rs.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

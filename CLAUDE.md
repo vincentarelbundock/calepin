@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Calepin is a Rust CLI that turns `.typ` files into computational notebooks. It is Typst-native: executable code chunks live directly inside Typst documents (no Markdown layer). The CLI scans a document, executes its code chunks, and lets the real `typst` binary render the results in place. Native engines: `r`, `python`. Diagram engines: `mermaid`, `tikz`, `dot`, `d2` (stateless, always emit SVG). Any other fence language, including `julia` and `sh`, is treated as a Jupyter kernel name and routed through the Jupyter bridge; there is no `bash` alias for `sh`, and the kernel name must match (or version-prefix-match) an installed Jupyter kernel or the chunk is marked unavailable, with a warning on the terminal naming the chunk, engine, and reason (`--strict` or `CALEPIN_STRICT=1` turns that into an error).
 
-The Typst runtime is not one embedded file. `build.rs` bundles every file under `src/assets/typst-runtime/` into the binary at compile time; at preprocess/compile time Calepin writes that bundle to `.calepin/runtime/`, plus a generated facade at `.calepin/calepin.typ` (imports the bundle and re-exports the public API) and a per-notebook binding that points the facade at that notebook's results and config. There is no separate Typst Universe package.
+The Typst runtime is not one embedded file. `build.rs` bundles the Typst modules under `src/assets/typst-runtime/` and `runtime.rs` embeds the reader codec and license. At preprocess/compile time Calepin writes that bundle to `.calepin/runtime/`, plus a generated facade at `.calepin/calepin.typ` (imports the bundle and re-exports the public API) and a per-notebook binding that points the facade at that notebook's results and config. The same reader is packaged separately under `src/assets/typst-runtime/reader/`. Plain Typst uses the compatibility package for static listings and explicit notebook reads.
 
 ## Commands
 
@@ -33,11 +33,11 @@ Integration tests in `calepin/tests/typst_preprocess.rs` (there is no root `test
 Calepin never renders Typst itself. It wraps the user's `typst` binary and drives it twice over the same source file. The mode is selected via Typst CLI inputs that the runtime reads from `sys.inputs`:
 
 1. **Query pass** (`--input calepin-mode=query`): `typst::preprocess` runs `typst eval` with internal `query(...)` expressions to extract metadata as JSON: `<calepin-config>` (setup defaults, themes) and `<calepin-chunk>` (one entry per chunk). `typst::query` parses these into `ChunkSpec`s.
-2. **Render pass** (`--input calepin-mode=render`): `typst::compile` invokes the real `typst compile` or `typst watch`, passing `calepin-results=<path>` and `calepin-target=paged|html`. The runtime reads `results.json` and splices computed output back into the document.
+2. **Render pass** (`--input calepin-mode=render`): `typst::compile` invokes the real `typst compile` or `typst watch`, passing `calepin-results=<path>` and `calepin-target=paged|html`. The runtime reads `results.ipynb` and splices computed output back into the document.
 
-Between the two passes, `typst::execute` runs every chunk and writes `results.json` (schema version 2; see `docs-src/reference/generated.md` for the exact number, generated from `typst/model.rs`).
+Between the two passes, `typst::execute` runs every chunk and writes `results.ipynb` (nbformat 4.5, see `docs-src/reference/generated.md` for the exact number, generated from `typst/model.rs`).
 
-So the data flow is: `preprocess` (write the runtime bundle -> query metadata -> execute chunks -> write results.json) then `compile_with_typst` (render with results spliced in). `handle_compile` in `typst/cli.rs` chains these; `watch` does the same once, then keeps both processes alive (see below).
+So the data flow is: `preprocess` (write the runtime bundle -> query metadata -> execute chunks -> write results.ipynb) then `compile_with_typst` (render with results spliced in). `handle_compile` in `typst/cli.rs` chains these; `watch` does the same once, then keeps both processes alive (see below).
 
 ### Reserved inputs
 
@@ -47,17 +47,17 @@ Ten `--input` keys are reserved (`calepin-mode`, `calepin-results`, `calepin-sto
 
 `r` and `python` are **persistent subprocesses** that live for the whole document render, so variables persist across chunks (notebook semantics). Every other engine name, including `julia` and `sh`, is routed through a single persistent Jupyter bridge subprocess that manages one `jupyter_client` kernel per requested name. `EnginePool` (`typst/execute.rs`) lazily spawns a session per engine on first use; `EngineContext` hands out mutable references during a chunk.
 
-Communication uses a **sentinel protocol** in `engines/subprocess.rs`: the request is framed `{sentinel}_BEGIN\n{payload}\n{sentinel}_END\n`, and the subprocess replies with tagged lines (e.g. `{sentinel}_OUTPUT:`, `_ERROR:`, `_WARNING:`, `_PLOT:`) terminated by `{sentinel}_DONE`. The sentinel is `PID + atomic counter` to avoid collisions with user output. A reader thread plus `recv_timeout` enforces the per-chunk timeout (kills the subprocess on hang). `process_results` in `engines/mod.rs` parses the tagged stream into `EngineResult` variants; `normalize_engine_results` in `execute.rs` turns those into the serialized `ResultItem`s.
+Communication uses a **sentinel protocol** in `engines/subprocess.rs`: the request is framed `{sentinel}_BEGIN\n{payload}\n{sentinel}_END\n`, and the subprocess replies with tagged lines (e.g. `{sentinel}_OUTPUT:`, `_ERROR:`, `_WARNING:`, `_PLOT:`, `_RICH:`) terminated by `{sentinel}_DONE`. The sentinel is `PID + atomic counter` to avoid collisions with user output. A reader thread plus `recv_timeout` enforces the per-chunk timeout (kills the subprocess on hang). `process_results` in `engines/mod.rs` parses the tagged stream into `EngineResult` variants; `normalize_engine_results` in `execute.rs` turns those into the serialized `ResultItem`s.
 
 Diagram engines (`engines/diagram.rs` and `engines/diagram/`) are different: stateless CLI tools (`mmdc`, `dot`, `d2`, tikz via `tectonic`+`dvisvgm`) that convert source to SVG. They do not use a persistent session and always emit SVG regardless of the chunk's figure format. A chunk's `fig-device-format` is otherwise `svg`, `png`, `jpeg`/`jpg`, or `pdf`; the runtime renders `svg`, `png`, and `jpeg` on both targets and `pdf` on the paged target only; a `pdf` figure on the HTML target fails the render with an error naming the chunk.
 
 ### Data model (`typst/model.rs`)
 
-`ResultsDocument` (see `docs-src/reference/generated.md` for the current schema version) is the on-disk JSON contract with the Typst runtime: it maps chunk labels to `ChunkResultDocument`s, each holding `ResultItem`s (types: stream, diagnostic, error, display, result) carrying text or MIME-keyed `data`. Chunk behavior is split into `ExecOptions` (eval, error tolerance, figure device) and `DisplayOptions` (echo, results mode, captions, layout). `SetupDefaults` are document-wide defaults from `calepin.setup(...)` that individual chunk options override.
+`typst/results.rs` encodes `ChunkResultDocument` values as nbformat code cells with standard outputs, embedded images and Calepin-specific metadata. See `specs/notebook-runtime.md` for the contract. Chunk behavior is split into `ExecOptions` (eval, error tolerance, figure device) and `DisplayOptions` (echo, results mode, captions, layout). `SetupDefaults` are document-wide defaults from `calepin.setup(...)` that individual chunk options override.
 
 ### Layout / paths (`typst/paths.rs`)
 
-For input `paper.typ` under a project root, artifacts live under `.calepin/<stem>/`: `results.json` and `figures/`. `LayoutPaths` carries root, input (absolute + root-relative), working dir, results path, and figures dir. The `.calepin/` directory is gitignored and treated as regenerable. `artifact_reference` produces root-relative `/`-prefixed paths for Typst.
+For input `paper.typ` under a project root, artifacts live under `.calepin/<stem>/`: `results.ipynb` and cache metadata. `LayoutPaths` carries root, input (absolute + root-relative), working dir, and results path. The `.calepin/` directory is gitignored and treated as regenerable. `artifact_reference` produces root-relative `/`-prefixed paths for Typst.
 
 ### Config (`config.rs`)
 

@@ -1,0 +1,94 @@
+# Notebook records and the standalone reader
+
+## Ownership
+
+The native CLI queries a Typst document for executable chunks, runs them, and writes one nbformat 4.5 notebook per document. Typst handles typesetting. A separate reader package consumes saved output from Jupyter, Quarto 2 and Calepin. It works with plain Typst and does not start a kernel.
+
+The original Typst document remains authoritative for prose, themes, computation order and references. The saved notebook contains code cells and outputs. An R and Python document can be viewed in Jupyter, but running it in a single kernel will not reproduce the mixed-engine session.
+
+## Build and use
+
+Existing documents retain the same Calepin imports, fences, options, references and store syntax. Recompile once to regenerate old caches. The CLI ignores legacy results and figure trees. Use the ordinary clean command if you want to remove them.
+
+```sh
+calepin compile paper.typ
+calepin export paper.typ --output analysis.ipynb
+```
+
+The destination defaults to `paper.ipynb`. Use the same project root, config, execution directory and overrides as the original build. Export reruns the Typst metadata query and checks for a complete, current record. It refuses missing, modified or stale results without running any computation. Display-only changes can update metadata. Use `--force` to replace an existing destination. Export includes hidden code, outputs and store values. Review them before sharing.
+
+### Package layout
+
+The [reader directory](../calepin/src/assets/typst-runtime/reader) is both the source shipped by the Rust crate and a standalone Typst package. This arrangement lets a packaged crate build without access to the rest of the repository. The CLI embeds the reader and its codec, so a clean offline build requires no package download. It exports `calepin.notebook` from the root and per-document facades.
+
+The separate [Calepin 0.2.0 package](../packages/calepin/0.2.0) re-exports the reader as `notebook` and preserves the existing static fallback from 0.1.0. The native CLI rewrites Calepin package imports to the bundled runtime as before. Direct imports of the independent ipynb package use Typst's package resolver.
+
+These are candidate packages. To try the reader locally before publication, run the following from the repository root.
+
+```sh
+mkdir -p target/typst-packages/local/ipynb/0.1.0
+cp -R calepin/src/assets/typst-runtime/reader/. target/typst-packages/local/ipynb/0.1.0/
+typst compile --package-path target/typst-packages report.typ
+```
+
+Place `analysis.ipynb` next to `report.typ` and use the local namespace.
+
+```typst
+#import "@local/ipynb:0.1.0" as nb
+#let analysis = nb.load(json("analysis.ipynb"))
+#nb.code(analysis, 0)
+#nb.output(analysis, 0)
+```
+
+See the [reader reference](../calepin/src/assets/typst-runtime/reader/README.md) for the full API. The caller loads the file, so paths are relative to the calling document. Code indices exclude Markdown and raw cells. Explicit IDs and labels are separate selectors. Labels come from Calepin metadata or `quarto_label`. Ambiguous labels require an index or ID. Stored values are available only for records carrying Calepin store metadata.
+
+## Persistence contract
+
+Write [nbformat 4.5](https://nbformat.readthedocs.io/en/latest/format_description.html) with a separately versioned Calepin extension. The standalone reader accepts nbformat 4 notebooks and ignores unknown Calepin extension versions. The managed runtime requires its own schema.
+
+| Location | Contents |
+|---|---|
+| `metadata.calepin` | Extension schema 1, CLI version, root-relative input, generation token and completed store |
+| `cells` | One code cell per resolved chunk in order, including skipped and unavailable chunks |
+| `cell.id` | `cp-` and the first 32 lowercase hex digits of SHA-256 of the UTF-8 label. Duplicate IDs fail publication. |
+| `cell.source` | Canonical executable source |
+| `cell.metadata.calepin` | Label, engine, status, resolved display options, cross-reference labels and optional ordered events |
+| `cell.outputs` | Standard streams, errors, display data and expression results |
+| `output.metadata.calepin_mime` | Optional preferred image MIME for a rich bundle |
+| `execution_count` | Kernel count when available from an expression result, otherwise null |
+
+Source and multiline text are written as strings. The generic reader also joins arrays of lines, preserving newlines. A structured JSON array stays an array. Native plots are read from temporary execution files. SVG is UTF-8 text. PNG, JPEG and PDF are base64 strings. A Jupyter cell may provide multiple representations. The bridge keeps the bundle and original output type. Table chunks still suppress stray plots. Native printed text intended as Typst uses `text/x-typst`.
+
+### Statement interleaving
+
+A cell with source segments or diagnostics has `metadata.calepin.events`. Each source segment carries exact text. Other events refer to zero-based output positions in order. A warning or message is stored as a standard stderr stream with its severity on the referring event.
+
+```json
+[
+  {"source": "x <- 1\n"},
+  {"output": 0, "diagnostic": "warning"},
+  {"source": "print(x)"},
+  {"output": 1}
+]
+```
+
+The managed runtime reconstructs statement ordering and relocation from this map. Generic readers can ignore it. No output data is duplicated in the map.
+
+### Rendering and trust
+
+The standalone reader renders code in a block containing inline raw text. This keeps imported source outside Calepin's executable fence query. Output text, Typst markup and Quarto Markdown are literal. The reader does not evaluate input code, follow saved paths, inject notebook HTML or run widgets. Use static alternatives for rich displays requiring browser scripts, Pandoc or Q2 supporting files. A supplied notebook is a snapshot and makes no freshness claim about an adjacent source file.
+
+Choose the preferred supported image first, then SVG, PNG, JPEG and paged PDF. HTML uses data URLs and skips PDF. A PDF-only image requires another representation for HTML. Paged output passes SVG bytes directly to Typst and decodes binary formats with the bundled [based 0.2.0](https://typst.app/universe/package/based/) WASM codec. Image decoding is lazy. Large notebooks still incur JSON parsing cost.
+
+### Cache lifecycle
+
+The execution fingerprint covers labels, engines, code, execution options, configuration and the record schema. The expansion manifest carries the completed store, generation, stabilized chunks, writers and an xxHash of the serialized notebook. This detects accidental edits. It is not authentication. The CLI verifies the execution fingerprint, generation, digest and chunk correspondence before reuse. Display-only refreshes update options and routed labels while preserving captured outputs. Unchanged records keep their modification time.
+
+The CLI writes the record atomically before the wrapper and manifest. An execution failure before publication preserves the previous record. A mismatched generation prevents the wrapper from combining two builds. A failed cache check leads to recomputation on normal compile and an error on export. The query store remains a separate temporary snapshot for dynamic expansion. There is no persistent computation figure tree.
+
+## Verification
+
+- Run `make test` for engine, runtime, cache, website and integration tests.
+- Run `make build` and `uv run calepin/tests/notebooks.py` for official nbformat validation, stale export rejection, inert source, package imports and PDF and HTML rendering.
+- Run `uv run sandbox/embedded/run.py 10 7` for a 40-figure comparison with file-backed images. The [benchmark](../sandbox/embedded/README.md) checks PDF pixels and HTML payloads. Timings cover fresh Typst processes, independent of engine execution.
+- For Q2 interoperability, test the [records-export fixtures](https://github.com/quarto-dev/q2/tree/8bd346a5abb325a5d88a8bdbc95d34610a3152af/crates/quarto-core/tests/fixtures/records-export) as ordinary notebooks. Q2 provenance and cache reuse remain outside the reader.

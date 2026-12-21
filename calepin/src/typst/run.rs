@@ -301,7 +301,7 @@ ignored during HTML export\n   \u{250c}\u{2500} paper.typ:2:2\n";
         push_calepin_inputs(
             &mut args,
             CalepinMode::Render,
-            "/.calepin/paper/results.json",
+            "/.calepin/paper/results.ipynb",
             CalepinTarget::Html,
         );
 
@@ -312,7 +312,7 @@ ignored during HTML export\n   \u{250c}\u{2500} paper.typ:2:2\n";
                 "--input",
                 "calepin-mode=render",
                 "--input",
-                "calepin-results=/.calepin/paper/results.json",
+                "calepin-results=/.calepin/paper/results.ipynb",
                 "--input",
                 "calepin-target=html",
             ]
@@ -322,7 +322,7 @@ ignored during HTML export\n   \u{250c}\u{2500} paper.typ:2:2\n";
         push_calepin_inputs(
             &mut args,
             CalepinMode::Query,
-            "/.calepin/paper/results.json",
+            "/.calepin/paper/results.ipynb",
             CalepinTarget::Paged,
         );
 

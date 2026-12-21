@@ -1,6 +1,6 @@
 #set document(title: [CLI reference])
 #metadata((
-  summary: "Every calepin command and flag, generated from the CLI help output: new, health, compile, watch, serve, update, and clean.",
+  summary: "Every calepin command and flag, generated from the CLI help output: new, health, compile, export, watch, serve, update, and clean.",
 )) <website-metadata>
 
 #title() <cli-reference>
@@ -17,6 +17,7 @@ Commands:
   new      Create a notebook file, website scaffold, or ejected theme
   health   Check Calepin's local runtime environment and local links
   compile  Preprocess, then invoke typst compile
+  export   Export a current notebook, including hidden outputs and store values, without running code
   watch    Watch and preprocess, optionally delegating rendering to typst watch
   serve    Serve static files locally
   update   Update Calepin using the official installer updater
@@ -124,6 +125,57 @@ Options:
       --keep-intermediates
           Keep the generated Typst files staged beside each document.
           
+          Calepin renders a generated entry file that carries the document body. It is normally removed once the render succeeds; keep it to inspect the exact source Typst saw.
+
+      --strict
+          Fail instead of warning when a chunk cannot run (missing engine or kernel). Also honored via `CALEPIN_STRICT=1`
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+= `calepin export`
+<calepin-export>
+
+```text
+Export a current notebook, including hidden outputs and store values, without running code
+
+Usage: calepin export [OPTIONS] <INPUT>
+
+Arguments:
+  <INPUT>
+          Input .typ document previously compiled by Calepin
+
+Options:
+  -o, --output <OUTPUT>
+          Destination .ipynb file (defaults to the input with a .ipynb extension)
+
+  -f, --force
+          Replace an existing output notebook
+
+      --config <CONFIG>
+          Path to project config TOML
+
+      --root <DIR>
+          Project root for a single notebook: where `/`-paths resolve, how far up imports may reach, and where `.calepin/` lives (default: the notebook's folder). Does not change where code runs; see `--execute-dir`
+
+      --execute-dir <DIR>
+          Directory that R, Python, and Jupyter chunks run in (default: each notebook's folder). Overrides the `execute-dir` config key
+
+  -q, --quiet
+          Quiet mode
+
+      --timeout <TIMEOUT>
+          Per-chunk timeout in seconds
+
+      --set <KEY=VALUE>
+          Override a Calepin config value as `key=value` (repeatable).
+
+          Uses dotted paths for nested config, such as `theme=./theme`, `store.region=CA`, or `toc.enabled=false`.
+
+      --keep-intermediates
+          Keep the generated Typst files staged beside each document.
+
           Calepin renders a generated entry file that carries the document body. It is normally removed once the render succeeds; keep it to inspect the exact source Typst saw.
 
       --strict

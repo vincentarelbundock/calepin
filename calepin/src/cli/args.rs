@@ -56,6 +56,9 @@ pub enum Command {
     /// Preprocess, then invoke typst compile
     Compile(CompileArgs),
 
+    /// Export a current notebook, including hidden outputs and store values, without running code
+    Export(ExportArgs),
+
     /// Watch and preprocess, optionally delegating rendering to typst watch
     Watch(WatchArgs),
 
@@ -186,6 +189,20 @@ pub struct CompileArgs {
     /// Arguments forwarded to typst compile after `--`
     #[arg(last = true, allow_hyphen_values = true)]
     pub typst_args: Vec<String>,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+pub struct ExportArgs {
+    /// Input .typ document previously compiled by Calepin
+    pub input: PathBuf,
+    /// Destination .ipynb file (defaults to the input with a .ipynb extension)
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    /// Replace an existing output notebook
+    #[arg(short, long)]
+    pub force: bool,
+    #[command(flatten)]
+    pub common: CommonArgs,
 }
 
 #[derive(clap::Args, Debug, Clone)]

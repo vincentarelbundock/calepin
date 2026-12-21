@@ -1,7 +1,7 @@
 // Cross-engine conformance suite: the same set of chunk scripts, translated
 // per language, run against every installed engine (R via Rscript, Python
 // via python3, and a Jupyter kernel via jupyter_client) and are asserted to
-// produce the same observable shape of results.json, per
+// produce the same observable shape of results.ipynb, per
 // calepin/src/engines/PROTOCOL.md.
 //
 // Each engine is skipped independently when its tool is absent, following
@@ -79,7 +79,7 @@ fn typst_accessible_tempdir() -> tempfile::TempDir {
 }
 
 /// Writes `body` into a minimal document (with `echo`/`eval` defaults on),
-/// compiles it to HTML, and returns the parsed `results.json`. Panics with
+/// compiles it to HTML, and returns the parsed `results.ipynb`. Panics with
 /// calepin's stderr if the compile itself fails (a scenario that is
 /// *expected* to error mid-chunk uses `error: true` on the chunk so the
 /// overall compile still succeeds; only the item-level error is asserted).
@@ -110,7 +110,7 @@ fn compile_and_read_results(dir: &Path, body: &str) -> serde_json::Value {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let results_path = dir.join(".calepin/paper/results.json");
+    let results_path = dir.join(".calepin/paper/results.ipynb");
     serde_json::from_str(
         &std::fs::read_to_string(&results_path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", results_path.display())),
@@ -119,10 +119,32 @@ fn compile_and_read_results(dir: &Path, body: &str) -> serde_json::Value {
 }
 
 fn chunk_items<'a>(results: &'a serde_json::Value, label: &str) -> Vec<&'a serde_json::Value> {
-    results["chunks"][label]["items"]
+    let cell = results["cells"]
         .as_array()
-        .map(|items| items.iter().collect())
-        .unwrap_or_default()
+        .unwrap()
+        .iter()
+        .find(|cell| cell["metadata"]["calepin"]["label"] == label)
+        .unwrap();
+    cell["metadata"]["calepin"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            if let Some(index) = event["output"].as_u64() {
+                &cell["outputs"][index as usize]
+            } else {
+                event
+            }
+        })
+        .collect()
+}
+
+fn kind(item: &serde_json::Value) -> &str {
+    if item.get("source").is_some() {
+        "source"
+    } else {
+        item["output_type"].as_str().unwrap()
+    }
 }
 
 fn items_of_type<'a>(
@@ -132,13 +154,14 @@ fn items_of_type<'a>(
     items
         .iter()
         .copied()
-        .filter(|item| item["type"] == item_type)
+        .filter(|item| kind(item) == item_type)
         .collect()
 }
 
 fn any_text_contains(items: &[&serde_json::Value], needle: &str) -> bool {
     items.iter().any(|item| {
-        item["text"]
+        item.get("source")
+            .unwrap_or(&item["text"])
             .as_str()
             .map(|text| text.contains(needle))
             .unwrap_or(false)
@@ -146,7 +169,7 @@ fn any_text_contains(items: &[&serde_json::Value], needle: &str) -> bool {
 }
 
 fn index_of_first(items: &[&serde_json::Value], item_type: &str) -> Option<usize> {
-    items.iter().position(|item| item["type"] == item_type)
+    items.iter().position(|item| kind(item) == item_type)
 }
 
 /// One engine under test: the fence language written into the `.typ`
@@ -323,7 +346,7 @@ fn a_plot_is_never_emitted_before_the_source_that_drew_it() {
         let results = compile_and_read_results(dir.path(), &body);
         let items = chunk_items(&results, "fig-plot");
 
-        let displays = items_of_type(&items, "display");
+        let displays = items_of_type(&items, "display_data");
         assert!(
             !displays.is_empty(),
             "[{}] expected a display (plot) item, got {items:#?}",
@@ -338,7 +361,7 @@ fn a_plot_is_never_emitted_before_the_source_that_drew_it() {
 
         let first_source = index_of_first(&items, "source")
             .unwrap_or_else(|| panic!("[{}] expected a source item, got {items:#?}", engine.name));
-        let first_display = index_of_first(&items, "display").unwrap();
+        let first_display = index_of_first(&items, "display_data").unwrap();
         assert!(
             first_source < first_display,
             "[{}] the plot must never be emitted before its source, got {items:#?}",
@@ -385,7 +408,7 @@ fn a_statement_that_errors_still_has_its_source_echoed() {
         let errors = items_of_type(&items, "error");
         assert!(
             any_text_contains(&errors, engine.error_needle)
-                || errors.iter().any(|item| item["message"]
+                || errors.iter().any(|item| item["evalue"]
                     .as_str()
                     .unwrap_or("")
                     .contains(engine.error_needle)),
@@ -474,14 +497,14 @@ fn a_plot_left_open_in_a_table_chunk_does_not_leak_into_the_next_figure_chunk() 
 
         let tbl_items = chunk_items(&results, "tbl-leak");
         assert!(
-            items_of_type(&tbl_items, "display").is_empty(),
+            items_of_type(&tbl_items, "display_data").is_empty(),
             "[{}] a table chunk must not emit a plot, got {tbl_items:#?}",
             engine.name
         );
 
         let fig_items = chunk_items(&results, "fig-after-tbl");
         assert!(
-            items_of_type(&fig_items, "display").is_empty(),
+            items_of_type(&fig_items, "display_data").is_empty(),
             "[{}] a stray plot from an earlier table chunk must not leak into the next figure chunk, got {fig_items:#?}",
             engine.name
         );
@@ -521,7 +544,7 @@ fn kernel_process_stdout_never_lands_in_chunk_output() {
         let items = chunk_items(&results, label);
         let outputs = items
             .iter()
-            .filter(|item| item["type"] != "source")
+            .filter(|item| kind(item) != "source")
             .map(|item| item["text"].as_str().unwrap_or_default().trim())
             .collect::<Vec<_>>();
         assert_eq!(

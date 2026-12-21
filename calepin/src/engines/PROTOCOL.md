@@ -60,7 +60,8 @@ Each part is one of:
 - `_UNAVAILABLE:` (the requested engine/kernel could not be started at all,
   e.g. an uninstalled Jupyter kernel; the chunk is marked `Unavailable`, not
   `Error`)
-- `_PLOT:` (a path to a figure file the engine already wrote to disk)
+- `_PLOT:` (a temporary figure path from a native engine)
+- `_RICH:` (a Jupyter MIME bundle with metadata and execution count, or a structured kernel error)
 
 ## Ordering within a chunk
 
@@ -133,11 +134,8 @@ state of the next chunk that does have a figure path:
 
 A chunk may produce more than one figure. The first keeps the base path Rust
 computed (`<label>-1.<ext>`); later ones get `-N` substituted for the
-trailing `-1`. Defined once per language runtime, not re-derived per call
-site: `PY_PLOT_INDEX_HELPER` in `mod.rs` is spliced into both the Python
-engine bootstrap and the Jupyter bridge bootstrap (both are Python, so one
-definition serves both); R keeps its own R-language implementation
-(`.calepin_plot_path` in `r.rs`) since it cannot share Python source.
+trailing `-1`. Native Python and R use temporary files. The Jupyter bridge
+transmits rich outputs directly, without writing files.
 
 ## META encoding
 

@@ -329,7 +329,7 @@
     let results-path = runtime-config.at("results", default: none)
     // The runtime parses only `#| label` from the fence header itself; the
     // remaining `#|` options are parsed during the query/execute pass and
-    // stored in results.json. Fold the display toggles back in so directives
+    // stored in results.ipynb. Fold the display toggles back in so directives
     // like `#| echo: false`, `#| results: hide`, or `#| warning: false` drive
     // the runtime's own gates below (and the paged renderer, which otherwise
     // forwards only figure options). Figure-layout keys are deliberately left
@@ -376,7 +376,6 @@
             current-engine = stored-engine
           }
         }
-        // `source` is omitted from results.json when empty.
         let stored-source = chunk.at("source", default: "")
         stale = not _is-managed() and (stored-source != code or stored-engine != current-engine)
       }
