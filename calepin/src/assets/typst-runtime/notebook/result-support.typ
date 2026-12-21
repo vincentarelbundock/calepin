@@ -4,7 +4,9 @@
 #let _select-representation(data, preferred: none) = {
   let mime = media.select(data, _is-html(), preferred: preferred)
   if mime == none {
-    mime = ("application/pdf", "text/x-typst", "text/plain", "application/json").find(key => key in data)
+    // Paged output already selected PDF above. On HTML, prefer any usable
+    // fallback and leave PDF last for the PDF-only figure diagnostic.
+    mime = ("text/x-typst", "text/plain", "application/json", "application/pdf").find(key => key in data)
   }
   if mime != none { (mime: mime, value: data.at(mime)) }
 }

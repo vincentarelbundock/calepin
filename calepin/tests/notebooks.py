@@ -204,6 +204,43 @@ print()
         html = (self.root / "paper.html").read_text()
         self.assertEqual(html.count('class="cell-output cell-output-stdout"'), 4)
 
+    def test_blank_print_keeps_echo_together(self):
+        (
+            self.root / "paper.typ"
+        ).write_text("""#import "/.calepin/calepin.typ" as calepin
+#show: calepin.document
+```python
+a = 5
+print()
+b = 6
+print(a+b)
+```
+""")
+        self.command(CLI, "compile", "paper.typ", "--format", "html")
+        html = (self.root / "paper.html").read_text()
+        self.assertEqual(html.count('class="sourceCode"'), 1)
+        self.assertEqual(html.count('class="cell-output cell-output-stdout"'), 1)
+
+    def test_html_uses_text_fallback_for_kernel_pdf(self):
+        (self.root / "figure.typ").write_text("Vector figure")
+        self.command("typst", "compile", "figure.typ")
+        (
+            self.root / "paper.typ"
+        ).write_text("""#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("python3", echo: false)[```
+import base64
+from pathlib import Path
+from IPython.display import display
+pdf = base64.b64encode(Path("figure.pdf").read_bytes()).decode()
+display({"application/pdf": pdf, "text/plain": "PDF fallback"}, raw=True)
+```]
+""")
+        self.command(CLI, "compile", "paper.typ", "--format", "html", "--strict")
+        self.assertIn("PDF fallback", (self.root / "paper.html").read_text())
+        self.command(CLI, "compile", "paper.typ", "--format", "pdf", "--strict")
+        text = self.command("pdftotext", "paper.pdf", "-")
+        self.assertNotIn("PDF fallback", text)
+
     def test_verbatim_rich_typst_is_inert(self):
         (
             self.root / "paper.typ"
@@ -397,6 +434,40 @@ print(x)
                         proc.kill()
                         raise
 
+    def test_kernel_display_state_reaches_pdf_and_export(self):
+        source = self.root / "paper.typ"
+        source.write_text("""#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("python3", echo: false)[```
+from IPython.display import display, clear_output
+display("discarded")
+clear_output(wait=True)
+h = display("obsolete", display_id=True)
+h.update("current")
+```]
+""")
+        self.command(CLI, "compile", "paper.typ", "--strict")
+        self.command(CLI, "export", "paper.typ")
+        book = json.loads((self.root / "paper.ipynb").read_bytes())
+        nbformat.validate(book)
+        outputs = book["cells"][0]["outputs"]
+        self.assertEqual(len(outputs), 1)
+        self.assertIn("current", outputs[0]["data"]["text/plain"])
+        text = self.command("pdftotext", "paper.pdf", "-")
+        self.assertIn("current", text)
+        self.assertNotIn("discarded", text)
+        self.assertNotIn("obsolete", text)
+        previous = self.record.read_bytes()
+        source.write_text(
+            source.read_text()
+            + """
+#calepin.chunk("python3", error: true)[```
+h.update("new value")
+```]
+"""
+        )
+        self.command(CLI, "compile", "paper.typ", error="display updates across chunks")
+        self.assertEqual(self.record.read_bytes(), previous)
+
     def test_kernel_preserves_bundles_and_inline_expressions(self):
         (
             self.root / "paper.typ"
@@ -422,6 +493,61 @@ Estimate #calepin.inline("python3", raw("6*7")) points.
         self.assertGreater(result["execution_count"], 0)
         text = self.command("pdftotext", "paper.pdf", "-")
         self.assertIn("Estimate 42 points.", text)
+
+    @unittest.skipUnless(os.name == "posix", "kill the whole engine process group")
+    def test_interrupted_writer_and_overlapping_compile(self):
+        source = self.root / "paper.typ"
+        source.write_text("""#import "@preview/calepin:0.1.0" as calepin
+#calepin.chunk("python", echo: false)[```
+print("original")
+```]
+""")
+        self.command(CLI, "compile", "paper.typ")
+        previous = self.record.read_bytes()
+        source.write_text(
+            source.read_text().replace(
+                'print("original")',
+                'import time, pathlib\npathlib.Path("started").touch()\ntime.sleep(60)',
+            )
+        )
+        with subprocess.Popen(
+            [CLI, "compile", "paper.typ"],
+            cwd=self.root,
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as proc:
+            try:
+                deadline = time.monotonic() + 20
+                while not (self.root / "started").exists():
+                    self.assertIsNone(proc.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.05)
+                self.command(
+                    CLI, "compile", "./paper.typ", error="another compile or watch"
+                )
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+        self.assertEqual(self.record.read_bytes(), previous)
+        self.command(CLI, "export", "paper.typ", error="stale")
+        source.write_text(
+            source.read_text().replace("time.sleep(60)", 'print("recovered")')
+        )
+        self.command(CLI, "compile", "paper.typ")
+        self.assertIn("recovered", self.command("pdftotext", "paper.pdf", "-"))
+
+    def test_hidden_outputs_do_not_become_automatic_thumbnails(self):
+        cell = nbformat.v4.new_code_cell()
+        cell.metadata.calepin = {"label": "secret", "options": {"results": "hide"}}
+        cell.outputs = [
+            nbformat.v4.new_output("display_data", data={"image/png": "invalid!"})
+        ]
+        book = nbformat.v4.new_notebook(
+            cells=[cell], metadata={"calepin": {"schema": 1}}
+        )
+        self.shared.write_text(json.dumps(book))
+        self.read("#nb.thumbnail(b)")
 
     def test_multiline_media_and_web_thumbnail(self):
         cell = nbformat.v4.new_code_cell()

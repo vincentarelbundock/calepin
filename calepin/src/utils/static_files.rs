@@ -46,7 +46,7 @@ pub fn is_sensitive_served_path(root: &Path, path: &Path) -> bool {
         // The manifest is written last and may be missing during publication.
         // Standalone site servers need this guard even without a loaded config.
         || rel.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
-            ["results.ipynb", "expansion.json", "query-store.json"]
+            ["results.ipynb", "results.json", "expansion.json", "query-store.json"]
                 .iter().any(|reserved|name.eq_ignore_ascii_case(reserved))
         })
 }
@@ -362,7 +362,12 @@ mod tests {
             root,
             &root.join(".calepin/paper/results.ipynb")
         ));
-        for file in ["results.ipynb", "expansion.json", "query-store.json"] {
+        for file in [
+            "results.ipynb",
+            "results.json",
+            "expansion.json",
+            "query-store.json",
+        ] {
             assert!(is_sensitive_served_path(
                 root,
                 &root.join("_custom/chapter").join(file)

@@ -1044,9 +1044,23 @@
   }
   let fig-labels = if anchor { _crossref-labels-for(chunk, "fig") } else { () }
   let tbl-labels = if anchor { _crossref-labels-for(chunk, "tbl") } else { () }
-  let items = chunk.at("items", default: ()).filter(item =>
-    item.at("type", default: "") not in ("stream", "diagnostic") or item.at("text", default: "").trim() != ""
-  )
+  // Blank writes are preserved in the notebook. They should neither draw
+  // output blocks nor split a continuous run of echoed source.
+  let items = ()
+  let skipped-blank = false
+  for item in chunk.at("items", default: ()) {
+    let kind = item.at("type", default: "")
+    if kind in ("stream", "diagnostic") and item.at("text", default: "").trim() == "" {
+      skipped-blank = true
+      continue
+    }
+    if skipped-blank and kind == "source" and items.len() > 0 and items.last().type == "source" {
+      items.last().text += "\n" + item.text
+    } else {
+      items.push(item)
+    }
+    skipped-blank = false
+  }
   let tbl-caption = opts.at("tbl-caption", default: none)
 
   // Output that is already a figure decides how the chunk's identity is

@@ -35,6 +35,7 @@ except ImportError:
 
 _managers = {}  # kernel_name -> (km, kc)
 _resolved = {}  # requested name -> actual installed kernel name
+_published_displays = {}  # kernel client -> display IDs in completed cells
 
 def _shutdown_all():
     # Each step is independently guarded: a failure stopping channels must
@@ -49,6 +50,7 @@ def _shutdown_all():
         except Exception:
             pass
     _managers.clear()
+    _published_displays.clear()
 
 def _handle_sigterm(signum, frame):
     # Give a graceful Rust-side timeout (subprocess.rs sends SIGTERM before
@@ -146,6 +148,9 @@ def _get_kernel(kernel_name, timeout):
 def _execute(kc, code, sentinel, timeout):
     sep = sentinel + "_SEP"
     parts = [sentinel + "_SOURCE:" + code]
+    published = _published_displays.setdefault(kc, set())
+    displays = {}
+    pending_clear = False
     msg_id = kc.execute(code, store_history=True)
 
     while True:
@@ -161,16 +166,42 @@ def _execute(kc, code, sentinel, timeout):
         mtype = msg["msg_type"]
         content = msg.get("content", {})
 
+        if mtype == "clear_output":
+            pending_clear = content.get("wait", False)
+            if not pending_clear:
+                del parts[1:]
+                displays.clear()
+            continue
+
+        # A deferred clear only fires when a new output is appended.
+        # Status messages and in-place display updates don't append one.
+        if pending_clear and mtype in ("stream", "display_data", "execute_result", "error"):
+            del parts[1:]
+            displays.clear()
+            pending_clear = False
+
         if mtype == "stream":
             text = content.get("text", "")
             if text:
                 tag = "OUTPUT" if content["name"] == "stdout" else "WARNING"
                 parts.append(f"{sentinel}_{tag}:{text}")
 
-        elif mtype in ("execute_result", "display_data"):
+        elif mtype in ("execute_result", "display_data", "update_display_data"):
+            display_id = content.get("transient", {}).get("display_id")
+            if display_id and display_id in published:
+                # Earlier cells are already owned by Rust. Never silently
+                # publish an obsolete value, even with error: true.
+                return sentinel + "_CROSS_CELL_DISPLAY"
+            for index in displays.get(display_id, ()):
+                parts[index]["data"] = content["data"]
+                parts[index]["metadata"] = content.get("metadata", {})
+            if mtype == "update_display_data":
+                continue
+            if display_id:
+                displays.setdefault(display_id, []).append(len(parts))
             bundle = dict(output_type=mtype, data=content["data"], metadata=content.get("metadata", {}),
                           execution_count=content.get("execution_count"))
-            parts.append(f"{sentinel}_RICH:" + json.dumps(bundle, ensure_ascii=False))
+            parts.append(bundle)
 
         elif mtype == "error":
             error = dict(output_type="error", ename=content.get("ename", "Error"),
@@ -180,7 +211,11 @@ def _execute(kc, code, sentinel, timeout):
         elif mtype == "status" and content.get("execution_state") == "idle":
             break
 
-    return ("\n" + sep + "\n").join(parts)
+    published.update(displays)
+    return ("\n" + sep + "\n").join(
+        f"{sentinel}_RICH:" + json.dumps(part, ensure_ascii=False)
+        if isinstance(part, dict) else part for part in parts
+    )
 
 def _main():
     while True:
@@ -323,7 +358,12 @@ impl JupyterBridgeSession {
             }),
             request.code,
         )?;
-        self.proc.execute(&sentinel, &payload)
+        let captured = self.proc.execute(&sentinel, &payload)?;
+        anyhow::ensure!(
+            captured.trim_end() != format!("{sentinel}\n{sentinel}_CROSS_CELL_DISPLAY"),
+            "Jupyter display updates across chunks are unsupported. Create and update the display in the same chunk."
+        );
+        Ok(captured)
     }
 
     fn shutdown(&mut self) -> Result<()> {
@@ -456,6 +496,45 @@ mod tests {
             .output()
             .map(|output| output.status.success())
             .unwrap_or(false)
+    }
+
+    #[test]
+    fn jupyter_bridge_captures_final_display_state() {
+        if !has_python_jupyter_kernel() {
+            return;
+        }
+        let mut session = JupyterBridgeSession::init_with_program(
+            Path::new("python3"),
+            None,
+            Some(Duration::from_secs(30)),
+        )
+        .unwrap();
+        let mut capture = |code| {
+            session.capture(JupyterCapture {
+                kernel: "python3",
+                code,
+            })
+        };
+        let raw = capture(
+            r#"from IPython.display import clear_output, display
+display("removed")
+clear_output(wait=True)
+h = display("obsolete", display_id=True)
+h.display("also obsolete")
+h.update("current")
+clear_output(wait=True)"#,
+        )
+        .unwrap();
+        // The source still contains the old strings, only inspect rich outputs.
+        let outputs: Vec<_> = raw.lines().filter(|line| line.contains("_RICH:")).collect();
+        assert_eq!(outputs.len(), 2, "{raw}");
+        assert!(outputs.iter().all(|line| line.contains("current")), "{raw}");
+
+        let cleared = capture("display('removed')\nclear_output()").unwrap();
+        assert!(!cleared.contains("_RICH:"), "{cleared}");
+
+        let error = capture("h.update('later')").unwrap_err();
+        assert!(error.to_string().contains("display updates across chunks"));
     }
 
     #[test]

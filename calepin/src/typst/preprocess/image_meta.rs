@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::typst::io::write_if_changed;
-use crate::typst::model::LayoutPaths;
+use crate::typst::model::{ChunkSpec, LayoutPaths};
 use crate::typst::paths::slash_path;
 
 const IMAGE_META_FILE: &str = "image-meta.json";
@@ -43,13 +43,48 @@ struct ImageMetaEntry {
 }
 
 impl ImageMetaDocument {
-    pub(super) fn signature(&self) -> Result<u64> {
+    pub(super) fn signature(
+        &self,
+        layout: &LayoutPaths,
+        cwd: &Path,
+        chunks: &[ChunkSpec],
+    ) -> Result<u64> {
         let inputs: BTreeMap<_, _> = self
             .referenced
             .iter()
             .filter_map(|key| self.images.get(key).map(|entry| (key, &entry.xxh3)))
             .collect();
-        let bytes = serde_json::to_vec(&inputs)?;
+        // The queried code also covers included files. Engine paths resolve
+        // from the execution directory, independently of Typst's image paths.
+        // Hash these inputs directly: engines can read files for which the
+        // gallery has no dimensions, or whose size and mtime were preserved.
+        let mut engine_inputs = BTreeMap::new();
+        for chunk in chunks {
+            for quote in ['\'', '"'] {
+                for literal in string_literals(&chunk.code, quote) {
+                    if !is_supported_image_path(Path::new(&literal))
+                        || is_external_reference(&literal)
+                    {
+                        continue;
+                    }
+                    let Ok(path) = cwd.join(&literal).canonicalize() else {
+                        continue;
+                    };
+                    if !path.starts_with(&layout.root) || !path.is_file() {
+                        continue;
+                    }
+                    let key = slash_path(&path);
+                    if let std::collections::btree_map::Entry::Vacant(entry) =
+                        engine_inputs.entry(key)
+                    {
+                        let bytes = fs::read(&path)
+                            .with_context(|| format!("failed to read {}", path.display()))?;
+                        entry.insert(xxh3_64(&bytes));
+                    }
+                }
+            }
+        }
+        let bytes = serde_json::to_vec(&(inputs, engine_inputs))?;
         Ok(xxh3_64(&bytes))
     }
 }
@@ -197,7 +232,7 @@ fn collect_literal_image_keys(
     let mut referenced = BTreeSet::new();
     let source = fs::read_to_string(&layout.input)
         .with_context(|| format!("failed to read {}", layout.input.display()))?;
-    for literal in string_literals(&source) {
+    for literal in string_literals(&source, '"') {
         if !is_supported_image_reference(&literal) || is_external_reference(&literal) {
             continue;
         }
@@ -238,11 +273,11 @@ fn resolve_local_reference(layout: &LayoutPaths, reference: &str) -> Option<Path
     canonical.starts_with(&layout.root).then_some(canonical)
 }
 
-fn string_literals(source: &str) -> Vec<String> {
+fn string_literals(source: &str, quote: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut chars = source.char_indices().peekable();
     while let Some((_, ch)) = chars.next() {
-        if ch != '"' {
+        if ch != quote {
             continue;
         }
         let mut literal = String::new();
@@ -257,7 +292,7 @@ fn string_literals(source: &str) -> Vec<String> {
                 escaped = true;
                 continue;
             }
-            if ch == '"' {
+            if ch == quote {
                 break;
             }
             literal.push(ch);

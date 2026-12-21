@@ -436,7 +436,7 @@ fn prepare_plan(
         },
         &effective_theme,
         asset_dir,
-        image_meta.signature()?,
+        image_meta.signature(&layout, &cwd, &chunks)?,
     )?;
 
     Ok(PreprocessPlan {

@@ -106,6 +106,8 @@ Write [nbformat 4.5](https://nbformat.readthedocs.io/en/latest/format_descriptio
 
 Source and multiline text are written as strings. The generic reader also joins arrays of lines, preserving newlines. A structured JSON array stays an array. Native plots are read from temporary execution files. SVG is UTF-8 text. PNG, JPEG and PDF are base64 strings. A Jupyter cell may provide multiple representations. The bridge keeps the bundle and original output type. Table chunks still suppress stray plots. Native stdout keeps its line endings in standard streams. The renderer applies the current results mode, including Typst markup.
 
+Calepin saves the final state of Jupyter displays after clears and updates within a chunk. If a later chunk updates a display from an earlier chunk, compilation stops. Keep the display and its updates in the same chunk.
+
 ### Statement interleaving
 
 A cell with source segments or diagnostics has `metadata.calepin.events`. Each source segment carries exact text. Other events refer to zero-based output positions in order. A warning or message is stored as a standard stderr stream with its severity on the referring event.
@@ -127,9 +129,13 @@ The standalone reader renders code in a block containing inline raw text. This k
 
 Choose the preferred supported image first, then SVG, PNG, JPEG and paged PDF. HTML uses data URLs and skips PDF. A PDF-only image requires another representation for HTML. Paged output passes SVG bytes directly to Typst and decodes binary formats with the shared reader plugin. Image decoding is lazy. Large notebooks still incur JSON parsing cost.
 
+Automatic blog thumbnails skip Calepin cells with hidden results. The notebook still contains those outputs, and callers can read them explicitly.
+
 ### Cache lifecycle
 
-The execution fingerprint covers labels, engines, code, execution options, configuration, the record schema and images referenced by literal paths in the document. The gallery index still includes other project images. Generating a PNG or SVG beside the document therefore leaves the computation reusable. If a chunk constructs an image path dynamically, use `calepin compile --force` after changing that file. The expansion manifest carries the completed store, generation, stabilized chunks, writers and an xxHash of the serialized notebook. This detects accidental edits. It is not authentication. The CLI verifies the execution fingerprint, generation, digest and chunk correspondence before reuse. Display-only refreshes update options and routed labels while preserving captured outputs. Unchanged records keep their modification time.
+Two local `compile` or `watch` commands with the same input and temporary directory share a build lock. The second command reports a conflict instead of overwriting a running build. Stop the watcher before compiling the same input. Export can run while watching. A site directory and a file within it are distinct inputs, so avoid building a page individually during a site build.
+
+The execution fingerprint covers labels, engines, code, execution options, configuration, the record schema and images referenced by literal paths in the document. The gallery index still includes other project images. Generating a PNG or SVG beside the document therefore leaves the computation reusable. Calepin checks quoted image paths in the initial set of chunks, including chunks in included files, relative to the execution directory. Run `calepin compile --force` after changing inputs outside the project, paths computed at runtime, or files used only in chunks generated from store values. The expansion manifest carries the completed store, generation, stabilized chunks, writers and an xxHash of the serialized notebook. This detects accidental edits. It is not authentication. The CLI verifies the execution fingerprint, generation, digest and chunk correspondence before reuse. Display-only refreshes update options and routed labels while preserving captured outputs. Unchanged records keep their modification time.
 
 The CLI writes the record atomically before the wrapper and manifest. An execution failure before publication preserves the previous record. A mismatched generation prevents the wrapper from combining two builds. A failed cache check leads to recomputation on normal compile and an error on export. The query store remains a separate temporary snapshot for dynamic expansion. There is no persistent computation figure tree.
 

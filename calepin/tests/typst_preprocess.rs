@@ -3779,3 +3779,67 @@ fn collect_entry_files_recursively(dir: &Path) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+#[test]
+fn included_chunk_images_in_execution_directory_invalidate_export_and_compile() {
+    if !has_command("typst") || !has_command("python3") {
+        return;
+    }
+    let dir = typst_accessible_tempdir();
+    let root = dir.path();
+    std::fs::create_dir(root.join("data")).unwrap();
+    std::fs::write(
+        root.join("paper.typ"),
+        r#"#import "/.calepin/calepin.typ" as calepin
+#show: calepin.document
+#include "part.typ"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("part.typ"),
+        r#"```python
+from pathlib import Path
+print(Path('a.svg').stat().st_size + Path("b.svg").stat().st_size)
+```
+"#,
+    )
+    .unwrap();
+    let svg = r#"<svg width="10" height="10"/>"#;
+    for name in ["a.svg", "b.svg"] {
+        std::fs::write(root.join("data").join(name), svg).unwrap();
+    }
+    let run = |command: &str| {
+        Command::new(calepin_bin())
+            .args([command, "paper.typ", "--execute-dir", "data"])
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+    for (index, name) in ["a.svg", "b.svg"].into_iter().enumerate() {
+        let compiled = run("compile");
+        assert!(
+            compiled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        std::fs::write(root.join("data").join(name), format!("{svg} ")).unwrap();
+        let stale = run("export");
+        assert!(!stale.status.success());
+        assert!(String::from_utf8_lossy(&stale.stderr).contains("stale"));
+        let compiled = run("compile");
+        assert!(
+            compiled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        let record: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.join(".calepin/paper/results.ipynb")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            record["cells"][0]["outputs"][0]["text"],
+            format!("{}\n", 2 * svg.len() + index + 1)
+        );
+    }
+}
