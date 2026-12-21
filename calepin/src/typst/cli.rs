@@ -372,9 +372,6 @@ fn single_document(
 }
 
 pub fn handle_export(args: crate::cli::ExportArgs) -> Result<()> {
-    use super::preprocess::{
-        prepare_preprocess_plan, preprocess_plan_cache_hit, refresh_cached_preprocess_output,
-    };
     set_quiet(args.common.quiet);
     set_strict(args.common.strict);
     let target = args
@@ -386,36 +383,30 @@ pub fn handle_export(args: crate::cli::ExportArgs) -> Result<()> {
         "export expects a .typ input and an .ipynb output"
     );
     let keep = args.common.keep_intermediates;
-    let mut plan = prepare_preprocess_plan(single_document(args.input, args.common, false))?;
-    let layout = plan.layout.clone();
-    let result = (|| -> Result<()> {
-        anyhow::ensure!(preprocess_plan_cache_hit(&mut plan)?,
-            "missing, modified or stale notebook. Run `calepin compile` with the same options first");
-        refresh_cached_preprocess_output(plan)?;
-        super::io::ensure_parent(&target)?;
-        let parent = target
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        io::copy(&mut fs::File::open(&layout.results_path)?, &mut temp)?;
-        temp.as_file().sync_all()?;
-        if args.force {
-            temp.persist(&target)?;
-        } else {
-            temp.persist_noclobber(&target).with_context(|| {
-                format!(
-                    "cannot export to {} (use --force to replace an existing notebook)",
-                    target.display()
-                )
-            })?;
-        }
-        Ok(())
-    })();
-    if !keep {
-        super::paths::remove_entry_files(&layout);
+    let bytes = super::preprocess::export_snapshot(
+        single_document(args.input, args.common, false),
+        keep,
+        &target,
+    )?;
+    super::io::ensure_parent(&target)?;
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(&bytes)?;
+    temp.as_file().sync_all()?;
+    if args.force {
+        temp.persist(&target)?;
+    } else {
+        temp.persist_noclobber(&target).with_context(|| {
+            format!(
+                "cannot export to {} (use --force to replace an existing notebook)",
+                target.display()
+            )
+        })?;
     }
-    result
+    Ok(())
 }
 
 pub fn handle_compile(args: CompileArgs) -> Result<()> {

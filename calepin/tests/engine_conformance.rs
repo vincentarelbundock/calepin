@@ -473,6 +473,16 @@ fn fd_level_stdout_is_reported_as_output_not_dropped() {
     }
 }
 
+fn has_plot(items: &[&serde_json::Value]) -> bool {
+    items.iter().any(|item| {
+        item["data"].as_object().is_some_and(|bundle| {
+            bundle
+                .keys()
+                .any(|mime| mime.starts_with("image/") || mime == "application/pdf")
+        })
+    })
+}
+
 #[test]
 fn a_plot_left_open_in_a_table_chunk_does_not_leak_into_the_next_figure_chunk() {
     if !has_command("typst") {
@@ -497,14 +507,14 @@ fn a_plot_left_open_in_a_table_chunk_does_not_leak_into_the_next_figure_chunk() 
 
         let tbl_items = chunk_items(&results, "tbl-leak");
         assert!(
-            items_of_type(&tbl_items, "display_data").is_empty(),
+            !has_plot(&tbl_items),
             "[{}] a table chunk must not emit a plot, got {tbl_items:#?}",
             engine.name
         );
 
         let fig_items = chunk_items(&results, "fig-after-tbl");
         assert!(
-            items_of_type(&fig_items, "display_data").is_empty(),
+            !has_plot(&fig_items),
             "[{}] a stray plot from an earlier table chunk must not leak into the next figure chunk, got {fig_items:#?}",
             engine.name
         );

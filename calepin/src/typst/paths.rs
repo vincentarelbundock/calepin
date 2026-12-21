@@ -180,6 +180,11 @@ pub fn resolve_layout_in_dir(
         .unwrap_or_else(|| root_abs.clone());
 
     Ok(LayoutPaths {
+        entry_stem: input_abs
+            .file_stem()
+            .context("missing input stem")?
+            .to_string_lossy()
+            .into_owned(),
         root: root_abs,
         input: input_abs,
         input_rel: input_rel.clone(),

@@ -312,14 +312,22 @@ impl Notebook {
 }
 
 fn restore_item(output: &Value, diagnostic: Option<&str>, managed: bool) -> Result<Value> {
+    // Preserve the original stream in outputs. A managed document supplies
+    // its own block spacing and must not add a newline to inline expressions.
+    let text = output["text"].as_str().unwrap_or_default();
+    let text = if managed {
+        text.trim_end_matches(['\r', '\n'])
+    } else {
+        text
+    };
     if let Some(level) = diagnostic {
         if output["output_type"] != "stream" {
             return Err("Invalid Calepin diagnostic".into());
         }
-        return Ok(json!({"type":"diagnostic","level":level,"text":output["text"]}));
+        return Ok(json!({"type":"diagnostic","level":level,"text":text}));
     }
     Ok(match output["output_type"].as_str() {
-        Some("stream") => json!({"type":"stream","name":output["name"],"text":output["text"]}),
+        Some("stream") => json!({"type":"stream","name":output["name"],"text":text}),
         Some("error") => {
             let trace = output["traceback"]
                 .as_array()

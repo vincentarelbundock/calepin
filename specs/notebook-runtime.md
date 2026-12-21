@@ -15,7 +15,7 @@ calepin compile paper.typ
 calepin export paper.typ --output analysis.ipynb
 ```
 
-The destination defaults to `paper.ipynb`. Use the same project root, config, execution directory and overrides as the original build. Export reruns the Typst metadata query and checks for a complete, current record. It refuses missing, modified or stale results without running any computation. Display-only changes can update metadata. Use `--force` to replace an existing destination. Export includes hidden code, outputs and store values. Review them before sharing.
+The destination defaults to `paper.ipynb`. Use the same project root, config, execution directory and overrides as the original build. Export reruns the Typst metadata query and checks for a complete, current record. It refuses missing, modified or stale results without running any computation. Export applies display-only changes to the verified snapshot in memory. It leaves the active watch files and cache untouched. Strict export rejects missing engines while allowing chunks with evaluation disabled. Use `--force` to replace an existing destination. Export includes hidden code, outputs and store values. Review them before sharing.
 
 ### Package layout
 
@@ -72,7 +72,7 @@ Write [nbformat 4.5](https://nbformat.readthedocs.io/en/latest/format_descriptio
 | `output.metadata.calepin_mime` | Optional preferred image MIME for a rich bundle |
 | `execution_count` | Kernel count when available from an expression result, otherwise null |
 
-Source and multiline text are written as strings. The generic reader also joins arrays of lines, preserving newlines. A structured JSON array stays an array. Native plots are read from temporary execution files. SVG is UTF-8 text. PNG, JPEG and PDF are base64 strings. A Jupyter cell may provide multiple representations. The bridge keeps the bundle and original output type. Table chunks still suppress stray plots. Native printed text intended as Typst uses `text/x-typst`.
+Source and multiline text are written as strings. The generic reader also joins arrays of lines, preserving newlines. A structured JSON array stays an array. Native plots are read from temporary execution files. SVG is UTF-8 text. PNG, JPEG and PDF are base64 strings. A Jupyter cell may provide multiple representations. The bridge keeps the bundle and original output type. Table chunks still suppress stray plots. Native stdout keeps its line endings in standard streams. The renderer applies the current results mode, including Typst markup.
 
 ### Statement interleaving
 

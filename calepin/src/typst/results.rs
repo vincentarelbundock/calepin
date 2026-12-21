@@ -137,8 +137,17 @@ pub fn refresh_cached_results_metadata(
         xxh3_64(&bytes) == expected_hash,
         "cached notebook changed during rendering"
     );
-    let mut document: Value = serde_json::from_slice(&bytes)
-        .with_context(|| format!("failed to parse cached results {}", path.display()))?;
+    let updated = updated_record(bytes, chunks)?;
+    let hash = xxh3_64(&updated);
+    if hash != expected_hash {
+        write_durably_if_changed(path, &updated)?;
+    }
+    Ok(hash)
+}
+
+pub(super) fn updated_record(bytes: Vec<u8>, chunks: &[ChunkSpec]) -> Result<Vec<u8>> {
+    let mut document: Value =
+        serde_json::from_slice(&bytes).context("failed to parse cached results")?;
     let cells = document["cells"]
         .as_array_mut()
         .context("missing notebook cells")?;
@@ -170,9 +179,11 @@ pub fn refresh_cached_results_metadata(
         );
     }
     if !changed {
-        return Ok(expected_hash);
+        return Ok(bytes);
     }
-    write_results(path, &document)
+    let mut updated = serde_json::to_vec(&document)?;
+    updated.push(b'\n');
+    Ok(updated)
 }
 
 #[cfg(test)]

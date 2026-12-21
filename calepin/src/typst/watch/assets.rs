@@ -31,10 +31,17 @@ impl AssetServer {
     }
 }
 
-pub(crate) fn start(root: PathBuf, stop: Arc<AtomicBool>) -> Result<AssetServer> {
+pub(crate) fn start(
+    root: PathBuf,
+    artifacts: PathBuf,
+    stop: Arc<AtomicBool>,
+) -> Result<AssetServer> {
     let root = root
         .canonicalize()
         .with_context(|| format!("asset server root not found: {}", root.display()))?;
+    let artifacts = artifacts
+        .canonicalize()
+        .context("cannot resolve Calepin artifact directory")?;
     let listener =
         TcpListener::bind(("127.0.0.1", 0)).context("failed to bind Calepin HTML asset server")?;
     listener
@@ -44,7 +51,7 @@ pub(crate) fn start(root: PathBuf, stop: Arc<AtomicBool>) -> Result<AssetServer>
         .local_addr()
         .context("failed to read Calepin HTML asset server address")?
         .port();
-    let handle = thread::spawn(move || serve(listener, root, stop));
+    let handle = thread::spawn(move || serve(listener, root, artifacts, stop));
 
     Ok(AssetServer {
         base_url: format!("http://127.0.0.1:{port}"),
@@ -52,11 +59,11 @@ pub(crate) fn start(root: PathBuf, stop: Arc<AtomicBool>) -> Result<AssetServer>
     })
 }
 
-fn serve(listener: TcpListener, root: PathBuf, stop: Arc<AtomicBool>) {
+fn serve(listener: TcpListener, root: PathBuf, artifacts: PathBuf, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _addr)) => {
-                if let Err(error) = handle_connection(stream, &root) {
+                if let Err(error) = handle_connection(stream, &root, &artifacts) {
                     cwarn!("Calepin asset request failed: {}", error);
                 }
             }
@@ -71,7 +78,7 @@ fn serve(listener: TcpListener, root: PathBuf, stop: Arc<AtomicBool>) {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, root: &Path) -> io::Result<()> {
+fn handle_connection(mut stream: TcpStream, root: &Path, artifacts: &Path) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
 
@@ -100,7 +107,7 @@ fn handle_connection(mut stream: TcpStream, root: &Path) -> io::Result<()> {
     }
 
     let Some(path) = resolve_existing_file(root, target, None)
-        .filter(|path| !is_sensitive_served_path(root, path))
+        .filter(|path| !path.starts_with(artifacts) && !is_sensitive_served_path(root, path))
     else {
         return write_response(
             &mut stream,
@@ -225,7 +232,9 @@ mod tests {
         std::fs::create_dir_all(&figures).unwrap();
         std::fs::write(figures.join("fig-demo.svg"), "<svg></svg>").unwrap();
         let stop = Arc::new(AtomicBool::new(false));
-        let server = start(dir.path().to_path_buf(), Arc::clone(&stop)).unwrap();
+        let artifacts = dir.path().join("_custom");
+        std::fs::create_dir_all(&artifacts).unwrap();
+        let server = start(dir.path().to_path_buf(), artifacts, Arc::clone(&stop)).unwrap();
         let address = server.base_url().strip_prefix("http://").unwrap();
         let mut stream = TcpStream::connect(address).unwrap();
 
@@ -254,7 +263,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("index.html"), "hi").unwrap();
         let stop = Arc::new(AtomicBool::new(false));
-        let server = start(dir.path().to_path_buf(), Arc::clone(&stop)).unwrap();
+        let artifacts = dir.path().join("_custom");
+        std::fs::create_dir_all(&artifacts).unwrap();
+        let server = start(dir.path().to_path_buf(), artifacts, Arc::clone(&stop)).unwrap();
         let address = server.base_url().strip_prefix("http://").unwrap();
 
         let mut loopback_stream = TcpStream::connect(address).unwrap();
@@ -295,11 +306,21 @@ mod tests {
         std::fs::write(dir.path().join(".git/config"), "secret").unwrap();
         std::fs::write(dir.path().join(".env"), "SECRET=1").unwrap();
         let stop = Arc::new(AtomicBool::new(false));
-        let server = start(dir.path().to_path_buf(), Arc::clone(&stop)).unwrap();
+        let artifacts = dir.path().join("_custom");
+        std::fs::create_dir_all(&artifacts).unwrap();
+        let server = start(dir.path().to_path_buf(), artifacts, Arc::clone(&stop)).unwrap();
         let address = server.base_url().strip_prefix("http://").unwrap();
 
         std::fs::write(dir.path().join(".calepin/results.ipynb"), "private").unwrap();
+        let private = dir.path().join("_custom/chapter");
+        std::fs::create_dir_all(&private).unwrap();
+        for name in ["results.ipynb", "query-store.json", "unpublished.txt"] {
+            std::fs::write(private.join(name), "private").unwrap();
+        }
         for target in [
+            "/_custom/chapter/results.ipynb",
+            "/_custom/chapter/query-store.json",
+            "/_custom/chapter/unpublished.txt",
             "/.calepin/results.ipynb",
             "/.calepin/config.toml",
             "/.git/config",

@@ -7,8 +7,11 @@ import base64
 import json
 import os
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -40,6 +43,7 @@ class NotebookTests(unittest.TestCase):
     def command(self, *args, error=None):
         env = dict(
             os.environ,
+            JUPYTER_PATH=str(self.root / "jupyter"),
             TYPST_PACKAGE_PATH=str(self.packages),
             TYPST_PACKAGE_CACHE_PATH=str(self.root / "cache"),
         )
@@ -97,6 +101,16 @@ plt.show()
         self.assertEqual(self.shared.read_text(), "keep")
         source.write_text(code.replace("echo: false", "echo: true"))
         self.command(*export, "--force")
+        self.command(
+            CLI,
+            "export",
+            "paper.typ",
+            "-o",
+            self.record,
+            "--force",
+            error="cannot overwrite the managed notebook",
+        )
+        self.assertEqual(self.record.read_bytes(), original)
         updated = json.loads(self.shared.read_bytes())
         self.assertTrue(updated["cells"][0]["metadata"]["calepin"]["options"]["echo"])
         self.assertEqual(book["cells"][1]["outputs"], updated["cells"][1]["outputs"])
@@ -129,6 +143,167 @@ plt.show()
             ],
             [],
         )
+
+    def test_modes_share_stdout_without_rerunning(self):
+        source = self.root / "paper.typ"
+        code = """#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("python", echo: false, results: "MODE")[```
+from pathlib import Path
+with Path("runs").open("a") as f:
+    f.write("x")
+print("#str(6*7)")
+```]
+"""
+        for mode in ("typst", "verbatim", "typst"):
+            source.write_text(code.replace("MODE", mode))
+            self.command(CLI, "compile", "paper.typ")
+            rendered = self.command("pdftotext", "paper.pdf", "-").strip()
+            self.assertIn("42" if mode == "typst" else "#str(6*7)", rendered)
+            cell = json.loads(self.record.read_bytes())["cells"][0]
+            self.assertEqual(cell["outputs"][0]["text"], "#str(6*7)\n")
+        self.assertEqual((self.root / "runs").read_text(), "x")
+
+    def test_stream_boundaries(self):
+        py = """print("a")
+print("b")
+print("c ", end="")
+print("d", end="")"""
+        cases = [("python", py), ("python3", py)]
+        if shutil.which("Rscript"):
+            cases.append(("r", 'cat("a\\n")\ncat("b\\n")\ncat("c ")\ncat("d")'))
+        source = '#import "/.calepin/calepin.typ" as calepin\n'
+        for lang, code in cases:
+            source += f'#calepin.chunk("{lang}")[```\n{code}\n```]\n'
+        (self.root / "paper.typ").write_text(source)
+        self.command(CLI, "compile", "paper.typ")
+        self.command(CLI, "export", "paper.typ")
+        record = json.loads((self.root / "paper.ipynb").read_bytes())
+        nbformat.validate(record)
+        self.assertEqual(len(record["cells"]), len(cases))
+        for cell in record["cells"]:
+            self.assertEqual(
+                "".join(o["text"] for o in cell["outputs"]), "a\nb\nc d", cell["source"]
+            )
+
+    def test_strict_export_distinguishes_disabled_and_missing_engines(self):
+        source = self.root / "paper.typ"
+        for engine, enabled in [
+            ("missingkernel", True),
+            ("julia-missingkernel", True),
+            ("missingkernel", False),
+        ]:
+            source.write_text(f'''#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("{engine}",eval: {str(enabled).lower()})[```
+1
+```]
+''')
+            self.command(CLI, "compile", "paper.typ")
+            self.command(
+                CLI,
+                "export",
+                "paper.typ",
+                "--strict",
+                error="did not run" if enabled else None,
+            )
+            self.assertEqual((self.root / "paper.ipynb").exists(), not enabled)
+
+    def test_strict_compile_retries_newly_installed_kernel(self):
+        (
+            self.root / "paper.typ"
+        ).write_text("""#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("calepinrecovery")[```
+print(42)
+```]
+""")
+        self.command(CLI, "compile", "paper.typ")
+        self.command(CLI, "export", "paper.typ", "--strict", error="did not run")
+        kernel = self.root / "jupyter/kernels/calepinrecovery"
+        kernel.mkdir(parents=True)
+        (kernel / "kernel.json").write_text(
+            json.dumps(
+                {
+                    "argv": [
+                        sys.executable,
+                        "-m",
+                        "ipykernel_launcher",
+                        "-f",
+                        "{connection_file}",
+                    ],
+                    "display_name": "Test recovery",
+                    "language": "python",
+                }
+            )
+        )
+        self.command(CLI, "compile", "paper.typ", "--strict")
+        self.command(CLI, "export", "paper.typ", "--strict")
+        output = json.loads((self.root / "paper.ipynb").read_bytes())["cells"][0][
+            "outputs"
+        ]
+        self.assertEqual(output[0]["text"], "42\n")
+
+    def test_kernel_failure_reports_traceback(self):
+        (
+            self.root / "paper.typ"
+        ).write_text("""#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("python3")[```
+def failed_computation():
+    raise ValueError("broken")
+failed_computation()
+```]
+""")
+        self.command(CLI, "compile", "paper.typ", error="failed_computation")
+
+    @unittest.skipUnless(os.name == "posix", "watch shutdown uses SIGINT")
+    def test_export_preserves_live_watch(self):
+        source = self.root / "paper.typ"
+        source.write_text("""#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("python",store-set:"x")[```
+x = 42
+print(x)
+```]
+""")
+
+        def wait_for(check):
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                self.assertIsNone(proc.poll())
+                if check():
+                    return
+                time.sleep(0.1)
+            self.fail("watch did not produce expected output")
+
+        with subprocess.Popen(
+            [CLI, "watch", "paper.typ"],
+            cwd=self.root,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as proc:
+            try:
+                pdf = self.root / "paper.pdf"
+                wait_for(pdf.exists)
+
+                def entries():
+                    return {
+                        p.name: p.read_bytes()
+                        for p in self.root.glob(".calepin-entry.*")
+                    }
+
+                before = entries()
+                self.assertIn(".calepin-entry.paper.wrapper.typ", before)
+                self.command(CLI, "export", "paper.typ")
+                self.assertEqual(entries(), before)
+                self.command(CLI, "export", "paper.typ", error="--force")
+                self.assertEqual(entries(), before)
+                source.write_text(source.read_text().replace("42", "43"))
+                wait_for(lambda: "43" in self.command("pdftotext", pdf, "-"))
+            finally:
+                if proc.poll() is None:
+                    proc.send_signal(signal.SIGINT)
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        raise
 
     def test_kernel_preserves_bundles_and_inline_expressions(self):
         (

@@ -100,6 +100,11 @@ fn atomic_write(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
         .map(|_| ())
         .map_err(|err| err.error)
         .with_context(|| format!("failed to write {}", path.display()))?;
+    // Staged source and export stores can contain private data beside
+    // a public document. Keep the tempfile's owner-only mode on every update.
+    if crate::typst::paths::is_generated_entry_file(path) {
+        return Ok(());
+    }
     apply_default_file_mode(path)
 }
 
@@ -194,6 +199,21 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         let expected = 0o666 & !process_umask();
         assert_eq!(mode, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_store_stays_private_across_atomic_replacements() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".calepin-entry.test.query-store.json");
+        for value in ["initial", "expanded"] {
+            write_if_changed(&path, value).unwrap();
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
     }
 
     #[test]

@@ -332,7 +332,11 @@ pub fn run_watch(args: WatchArgs) -> Result<()> {
     let root = initial.layout.root.clone();
     let is_html = format == Some(OutputFormat::Html);
     let asset_server = if is_html {
-        let server = assets::start(root.clone(), Arc::clone(&stop))?;
+        let server = assets::start(
+            root.clone(),
+            initial.layout.artifact_root(),
+            Arc::clone(&stop),
+        )?;
         if !args.common.quiet {
             eprintln!("serving Calepin assets at {}", server.base_url());
         }

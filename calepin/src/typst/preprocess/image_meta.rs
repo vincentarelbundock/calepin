@@ -49,9 +49,13 @@ pub(crate) fn image_meta_relative_path(layout: &LayoutPaths) -> PathBuf {
     layout.artifact_relative_path(IMAGE_META_FILE)
 }
 
-pub(super) fn write_image_meta(layout: &LayoutPaths) -> Result<ImageMetaDocument> {
+pub(super) fn current_image_meta(layout: &LayoutPaths) -> Result<ImageMetaDocument> {
     let previous = read_previous_image_meta(layout);
-    let document = collect_image_meta(layout, previous.as_ref())?;
+    collect_image_meta(layout, previous.as_ref())
+}
+
+pub(super) fn write_image_meta(layout: &LayoutPaths) -> Result<ImageMetaDocument> {
+    let document = current_image_meta(layout)?;
     let path = layout.artifact_path(IMAGE_META_FILE);
     write_if_changed(&path, serde_json::to_string_pretty(&document)?)?;
     Ok(document)

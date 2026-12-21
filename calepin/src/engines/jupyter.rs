@@ -162,7 +162,7 @@ def _execute(kc, code, sentinel, timeout):
         content = msg.get("content", {})
 
         if mtype == "stream":
-            text = content.get("text", "").rstrip("\n")
+            text = content.get("text", "")
             if text:
                 tag = "OUTPUT" if content["name"] == "stdout" else "WARNING"
                 parts.append(f"{sentinel}_{tag}:{text}")

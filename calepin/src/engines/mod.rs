@@ -159,7 +159,9 @@ pub(crate) fn process_results(
     ];
 
     for part in split_result_parts(rest, &sep_marker) {
-        let part = part.trim();
+        // The subprocess already removed the final framing newline. A
+        // payload may itself end with newlines, tabs or spaces.
+        let part = part.strip_suffix('\r').unwrap_or(&part);
         if part.is_empty() {
             continue;
         }
@@ -172,8 +174,7 @@ pub(crate) fn process_results(
         // part, then keep parsing from the first recognized prefix onward.
         let tag_start = prefixes.iter().filter_map(|prefix| part.find(prefix)).min();
         let (stray, part) = match tag_start {
-            Some(0) => ("", part),
-            Some(index) => (part[..index].trim(), &part[index..]),
+            Some(index) => part.split_at(index),
             None => (part, ""),
         };
         if !stray.is_empty() {
@@ -234,6 +235,13 @@ fn split_result_parts(rest: &str, sep_marker: &str) -> Vec<String> {
     for line in rest.split_inclusive('\n') {
         let trimmed_line = line.trim_end_matches('\n').trim_end_matches('\r');
         if trimmed_line == sep_marker {
+            // Only the line ending immediately before SEP belongs to the frame.
+            if current.ends_with('\n') {
+                current.pop();
+                if current.ends_with('\r') {
+                    current.pop();
+                }
+            }
             parts.push(std::mem::take(&mut current));
         } else {
             current.push_str(line);
@@ -296,13 +304,13 @@ mod tests {
         // `system()`, a C extension's `printf`) bypasses the language-level
         // capture and lands ahead of the first tagged part instead of behind
         // a `_SEP` marker. It must surface as output, not be dropped.
-        let raw = "__TEST__\nhi\n__TEST___SOURCE:x = 1";
+        let raw = "__TEST__\n  hi \t\n__TEST___SOURCE:x = 1";
         let mut results = Vec::new();
 
         process_results(raw, Path::new("unused.svg"), &mut results).unwrap();
 
         assert_eq!(results.len(), 2);
-        assert!(matches!(&results[0], EngineResult::Output(text) if text == "hi"));
+        assert!(matches!(&results[0], EngineResult::Output(text) if text == "  hi \t\n"));
         assert!(matches!(
             &results[1],
             EngineResult::Source(lines) if lines == &vec!["x = 1".to_string()]

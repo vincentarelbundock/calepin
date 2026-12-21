@@ -11,8 +11,8 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 use crate::cli::ServeArgs;
 use crate::utils::static_files::{
-    content_type, is_sensitive_served_path, path_stays_under_root, resolve_request_path,
-    APPLICATION_JSON_UTF8, CACHE_CONTROL_NO_STORE, TEXT_PLAIN_UTF8,
+    content_type, is_sensitive_served_path, path_stays_under_root, resolve_existing_file,
+    resolve_request_path, APPLICATION_JSON_UTF8, CACHE_CONTROL_NO_STORE, TEXT_PLAIN_UTF8,
 };
 
 const DEFAULT_PORT: u16 = 8000;
@@ -294,8 +294,9 @@ fn respond(
         path
     };
     if !path.is_file() {
-        let fallback = root.join("404.html");
-        if fallback.is_file() && path_stays_under_root(root, &fallback) {
+        if let Some(fallback) = resolve_existing_file(root, "404.html", None)
+            .filter(|path| !is_sensitive_served_path(root, path))
+        {
             return send_file(request, &fallback, 404, live);
         }
         return send_text(request, 404, TEXT_PLAIN_UTF8, "Not Found");
@@ -304,7 +305,11 @@ fn respond(
         return send_text(request, 403, TEXT_PLAIN_UTF8, "Forbidden");
     }
 
-    send_file(request, &path, 200, live)
+    let canonical = path.canonicalize()?;
+    if is_sensitive_served_path(root, &canonical) {
+        return send_text(request, 404, TEXT_PLAIN_UTF8, "Not Found");
+    }
+    send_file(request, &canonical, 200, live)
 }
 
 fn send_file(request: Request, path: &Path, status: u16, live: Option<&LiveReload>) -> Result<()> {
@@ -631,26 +636,37 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join(".calepin")).unwrap();
         fs::write(dir.path().join(".calepin/config.toml"), "secret").unwrap();
-        let root = dir.path().to_path_buf();
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let addr = server.server_addr().to_string();
+        let urls = ["/.calepin/config.toml", "/results.ipynb"].into_iter();
+        fs::write(dir.path().join("results.ipynb"), "secret").unwrap();
+        #[cfg(unix)]
+        let urls = {
+            std::os::unix::fs::symlink("results.ipynb", dir.path().join("404.html")).unwrap();
+            urls.chain(["/404.html", "/missing"])
+        };
+        for url in urls {
+            let root = dir.path().to_path_buf();
+            let server = Server::http("127.0.0.1:0").unwrap();
+            let addr = server.server_addr().to_string();
 
-        let handle = thread::spawn(move || {
-            let request = server.recv().unwrap();
-            respond(request, &root, None, None).unwrap();
-        });
+            let handle = thread::spawn(move || {
+                let request = server.recv().unwrap();
+                respond(request, &root, None, None).unwrap();
+            });
 
-        let mut stream = TcpStream::connect(addr).unwrap();
-        stream
-            .write_all(
-                b"GET /.calepin/config.toml HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-            )
-            .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        handle.join().unwrap();
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream
+                .write_all(
+                    format!("GET {url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            handle.join().unwrap();
 
-        assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+            assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+            assert!(!response.contains("secret"), "{response}");
+        }
     }
 
     #[cfg(unix)]

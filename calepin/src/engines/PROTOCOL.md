@@ -49,6 +49,8 @@ it. The response ends with a line that is exactly `{sentinel}_DONE`
 (`subprocess.rs` requires an exact match too, so a decoy such as
 `..._DONE_DECOY` does not stop the read early).
 
+The newline immediately before a separator or the final done marker belongs to the frame. Preserve any preceding newlines and spaces in the payload so notebook consumers can concatenate consecutive stream records.
+
 Each part is one of:
 
 - `_SOURCE:` (one or more source lines, joined with `\n`, echoed for display)

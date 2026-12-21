@@ -33,7 +33,7 @@ use crate::utils::progress::Progress;
 
 const PAGE_META_FILE: &str = "page-meta.json";
 const EXPANSION_MANIFEST_FILE: &str = "expansion.json";
-const EXPANSION_MANIFEST_SCHEMA: u8 = 2;
+const EXPANSION_MANIFEST_SCHEMA: u8 = 3;
 
 use fingerprint::{
     preprocess_cache_hit, preprocess_fingerprint, write_preprocess_fingerprint,
@@ -142,7 +142,12 @@ pub fn preprocess_plan_cache_hit(plan: &mut PreprocessPlan) -> Result<bool> {
     if !preprocess_cache_hit(&plan.layout, plan.fingerprint)? {
         return Ok(false);
     }
-    apply_expansion_cache(plan)
+    let Some(snapshot) = validated_snapshot(plan, CacheUse::Compile)? else {
+        return Ok(false);
+    };
+    write_final_render_wrapper(plan, &snapshot.generation)?;
+    let _ = fs::remove_file(&plan.query_store_path);
+    Ok(true)
 }
 
 pub fn preprocess_plan_chunk_count(plan: &PreprocessPlan) -> usize {
@@ -187,7 +192,74 @@ pub fn refresh_cached_preprocess_output(plan: PreprocessPlan) -> Result<Preproce
 }
 
 pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessPlan> {
-    let initial_layout = resolve_layout(&options.input, options.root.as_deref())?;
+    let layout = resolve_layout(&options.input, options.root.as_deref())?;
+    prepare_plan(options, layout, None)
+}
+
+// Query wrappers must live beside the source so relative imports keep working.
+// A private query store reserves a unique stem for each concurrent export.
+struct ExportScratch {
+    store: tempfile::TempPath,
+    layout: LayoutPaths,
+    keep_entries: bool,
+}
+
+impl Drop for ExportScratch {
+    fn drop(&mut self) {
+        if !self.keep_entries {
+            for name in ["source.typ", "query-wrapper.typ"] {
+                let _ = fs::remove_file(self.layout.entry_path(name));
+            }
+        }
+    }
+}
+
+pub fn export_snapshot(
+    options: PreprocessOptions,
+    keep_entries: bool,
+    target: &Path,
+) -> Result<Vec<u8>> {
+    let mut layout = resolve_layout(&options.input, options.root.as_deref())?;
+    let store = tempfile::Builder::new()
+        .prefix(crate::typst::paths::ENTRY_FILE_PREFIX)
+        .suffix(".query-store.json")
+        .tempfile_in(&layout.work_dir)?
+        .into_temp_path();
+    layout.entry_stem = store
+        .file_name()
+        .context("invalid query store path")?
+        .to_string_lossy()
+        .into_owned();
+    let scratch = ExportScratch {
+        store,
+        layout,
+        keep_entries,
+    };
+    let mut plan = prepare_plan(options, scratch.layout.clone(), Some(&scratch))?;
+    if let Ok(destination) = target.canonicalize() {
+        anyhow::ensure!(
+            destination != plan.layout.results_path.canonicalize()?,
+            "cannot overwrite the managed notebook with an export"
+        );
+    }
+    let snapshot = if preprocess_cache_hit(&plan.layout, plan.fingerprint)? {
+        validated_snapshot(&mut plan, CacheUse::Export)?
+    } else {
+        None
+    }
+    .context(STALE_EXPORT)?;
+    // Never reopen the live notebook. A watcher may already have replaced it.
+    super::results::updated_record(snapshot.bytes, &plan.chunks)
+}
+
+const STALE_EXPORT: &str =
+    "missing, modified or stale notebook. Run `calepin compile` with the same options first";
+
+fn prepare_plan(
+    options: PreprocessOptions,
+    initial_layout: LayoutPaths,
+    export: Option<&ExportScratch>,
+) -> Result<PreprocessPlan> {
     let config = CalepinConfig::load_with_overrides(
         &initial_layout.root,
         options.config.as_deref(),
@@ -220,15 +292,24 @@ pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessP
     } else {
         resolve_layout_in_dir(&options.input, options.root.as_deref(), asset_dir)?
     };
-    if asset_dir == Path::new(CALEPIN_DIR) {
+    if let Some(scratch) = export {
+        anyhow::ensure!(layout.results_path.is_file(), STALE_EXPORT);
+        layout.entry_stem.clone_from(&scratch.layout.entry_stem);
+    } else if asset_dir == Path::new(CALEPIN_DIR) {
         write_runtime_with_syntax_theme(&layout.root, &html_syntax_theme)?;
     } else {
         write_runtime_with_syntax_theme_in_dir(&layout.root, asset_dir, &html_syntax_theme)?;
     }
     let runtime_import = format!("/{}/calepin.typ", slash_path(asset_dir));
-    crate::typst::paths::sweep_stale_entry_files(&layout);
+    if export.is_none() {
+        crate::typst::paths::sweep_stale_entry_files(&layout);
+    }
     let staged_input = write_staged_source(&layout, &runtime_import)?;
-    let image_meta = write_image_meta(&layout)?;
+    let image_meta = if export.is_some() {
+        image_meta::current_image_meta(&layout)?
+    } else {
+        write_image_meta(&layout)?
+    };
     // Metadata collection runs before the final target is known. The query pass
     // includes the same staged source as the render pass; document-level HTML
     // must be guarded by target checks so paged/query passes never evaluate
@@ -253,7 +334,10 @@ pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessP
         &external_store,
     )?;
     let results_input = artifact_reference(&layout.root, &layout.results_path)?;
-    let query_store_path = layout.artifact_path("query-store.json");
+    let query_store_path = export.map_or_else(
+        || layout.artifact_path("query-store.json"),
+        |scratch| scratch.store.to_path_buf(),
+    );
     ensure_parent(&query_store_path)?;
     write_if_changed(&query_store_path, serde_json::to_vec(&external_store)?)?;
     let store_input = artifact_reference(&layout.root, &query_store_path)?;
@@ -289,7 +373,9 @@ pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessP
             ));
         }
     }
-    write_page_meta(&layout, metadata.page_meta.as_ref())?;
+    if export.is_none() {
+        write_page_meta(&layout, metadata.page_meta.as_ref())?;
+    }
     let setup_config = parse_setup_config(&metadata.setup_json)?;
     let setup_config = setup_config.unwrap_or_default();
     let parsed_chunks = merge_chunk_parse_results(
@@ -451,19 +537,32 @@ fn restore_initial_query_state(plan: &mut PreprocessPlan) -> Result<()> {
     Ok(())
 }
 
-fn apply_expansion_cache(plan: &mut PreprocessPlan) -> Result<bool> {
+struct ValidatedSnapshot {
+    bytes: Vec<u8>,
+    generation: String,
+}
+
+enum CacheUse {
+    Compile,
+    Export,
+}
+
+fn validated_snapshot(
+    plan: &mut PreprocessPlan,
+    usage: CacheUse,
+) -> Result<Option<ValidatedSnapshot>> {
     let Some(manifest) = read_expansion_manifest(&plan.layout) else {
-        return Ok(false);
+        return Ok(None);
     };
     if manifest.schema != EXPANSION_MANIFEST_SCHEMA || manifest.fingerprint != plan.fingerprint {
-        return Ok(false);
+        return Ok(None);
     }
     if crate::typst::store::validate_store(&manifest.completed_store).is_err() {
-        return Ok(false);
+        return Ok(None);
     }
     let expected_generation = completed_generation(plan.fingerprint, &manifest.completed_store)?;
     if manifest.generation != expected_generation {
-        return Ok(false);
+        return Ok(None);
     }
 
     // Dynamic store expansion (`calepin.store.set()` declarations plus chunks
@@ -505,7 +604,7 @@ fn apply_expansion_cache(plan: &mut PreprocessPlan) -> Result<bool> {
         let repeated = parse_typst_initializers(&metadata.store_initializer_queries)?;
         if repeated != plan.initializers {
             restore_initial_query_state(plan)?;
-            return Ok(false);
+            return Ok(None);
         }
         let setup_config = parse_setup_config(&metadata.setup_json)?.unwrap_or_default();
         let parsed = merge_chunk_parse_results(
@@ -537,18 +636,21 @@ fn apply_expansion_cache(plan: &mut PreprocessPlan) -> Result<bool> {
             .any(|(current, cached)| !same_executed_chunk(current, cached))
     {
         restore_initial_query_state(plan)?;
-        return Ok(false);
+        return Ok(None);
     }
     if writer_provenance(&parsed_chunks) != manifest.writers {
         restore_initial_query_state(plan)?;
-        return Ok(false);
+        return Ok(None);
     }
 
-    let valid = fs::read(&plan.layout.results_path)
+    let snapshot = fs::read(&plan.layout.results_path)
         .ok()
         .filter(|bytes| xxh3_64(bytes) == manifest.record_hash)
-        .and_then(|bytes| calepin_reader::Notebook::parse(&bytes).ok())
-        .is_some_and(|book| {
+        .and_then(|bytes| {
+            let book = calepin_reader::Notebook::parse(&bytes).ok()?;
+            Some((bytes, book))
+        })
+        .filter(|(_, book)| {
             book.dialect == calepin_reader::Dialect::Calepin
                 && book.metadata["calepin"]["generation"] == manifest.generation
                 && book.store() == Some(&manifest.completed_store)
@@ -561,19 +663,36 @@ fn apply_expansion_cache(plan: &mut PreprocessPlan) -> Result<bool> {
                         cell.descriptor["label"] == chunk.label && !cell.is_stale(&chunk.code)
                     })
         });
-    if !valid {
+    let Some((bytes, book)) = snapshot else {
         restore_initial_query_state(plan)?;
-        return Ok(false);
+        return Ok(None);
+    };
+    if crate::cli::is_strict() {
+        for (cell, chunk) in book.cells().iter().zip(&parsed_chunks) {
+            let status = &cell.descriptor["status"];
+            if status == "unavailable" || (status == "skipped" && chunk.exec_options.eval) {
+                // An engine may have been installed since the previous build.
+                if matches!(usage, CacheUse::Compile) {
+                    restore_initial_query_state(plan)?;
+                    return Ok(None);
+                }
+                anyhow::bail!(
+                    "chunk `{}` using engine `{}` did not run in the cached notebook",
+                    chunk.label,
+                    chunk.engine
+                );
+            }
+        }
     }
-
     plan.chunks = parsed_chunks;
     plan.store = Value::Object(manifest.completed_store);
     plan.setup_config = setup_config;
     plan.page_meta = page_meta;
     plan.raw_languages = raw_languages_for_chunks(&plan.chunks);
-    write_final_render_wrapper(plan, &manifest.generation)?;
-    let _ = fs::remove_file(&plan.query_store_path);
-    Ok(true)
+    Ok(Some(ValidatedSnapshot {
+        bytes,
+        generation: manifest.generation,
+    }))
 }
 
 fn writer_provenance(chunks: &[ChunkSpec]) -> std::collections::BTreeMap<String, String> {
@@ -1689,7 +1808,12 @@ mod tests {
     #[test]
     fn preprocess_cache_rejects_missing_expansion_manifest() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = test_layout(dir.path());
+        let mut plan = cached_plan(dir.path());
+        assert!(!preprocess_plan_cache_hit(&mut plan).unwrap());
+    }
+
+    fn cached_plan(root: &Path) -> PreprocessPlan {
+        let layout = test_layout(root);
         let fingerprint = 0x2a;
         let chunk = test_chunk("print(1)");
         let results = crate::typst::results::build_results_document(
@@ -1710,12 +1834,12 @@ mod tests {
         let mut executables = ExecutablePaths::defaults();
         executables.python = PathBuf::from("/no/such/python");
 
-        let mut plan = PreprocessPlan {
+        PreprocessPlan {
             layout,
             executables,
             fingerprint,
             chunks: vec![chunk],
-            cwd: dir.path().to_path_buf(),
+            cwd: root.to_path_buf(),
             timeout: None,
             quiet: true,
             status: false,
@@ -1736,9 +1860,27 @@ mod tests {
             staged_input: PathBuf::new(),
             runtime_import: String::new(),
             page_meta: None,
-        };
+        }
+    }
 
-        assert!(!preprocess_plan_cache_hit(&mut plan).unwrap());
+    #[test]
+    fn export_uses_verified_bytes_even_if_the_live_record_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = cached_plan(dir.path());
+        let path = plan.layout.results_path.clone();
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let generation = completed_generation(plan.fingerprint, &serde_json::Map::new()).unwrap();
+        record["metadata"]["calepin"]["generation"] = serde_json::json!(generation);
+        let hash = write_results(&path, &record).unwrap();
+        write_expansion_manifest(&plan, &generation, hash, &serde_json::Map::new()).unwrap();
+        let snapshot = validated_snapshot(&mut plan, CacheUse::Export)
+            .unwrap()
+            .unwrap();
+        record["metadata"]["calepin"]["store"] = serde_json::json!({"private":"different build"});
+        write_results(&path, &record).unwrap();
+        let export = super::super::results::updated_record(snapshot.bytes, &plan.chunks).unwrap();
+        assert_eq!(xxh3_64(&export), hash);
+        assert_ne!(export, fs::read(path).unwrap());
     }
 
     /// Target paths of every `#import "<path>" ...` statement in a generated

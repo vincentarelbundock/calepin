@@ -12,8 +12,8 @@ use crate::engines::{
 
 use crate::typst::model::{
     ChunkResultDocument, ChunkSpec, ChunkStatus, DiagnosticLevel, EngineName, FigureSpec,
-    ResultItem, ResultItemName, ResultItemType, ResultsMode, DEFAULT_FIG_DEVICE_ASPECT,
-    DEFAULT_FIG_DEVICE_DPI, DEFAULT_FIG_DEVICE_WIDTH,
+    ResultItem, ResultItemName, ResultItemType, DEFAULT_FIG_DEVICE_ASPECT, DEFAULT_FIG_DEVICE_DPI,
+    DEFAULT_FIG_DEVICE_WIDTH,
 };
 
 const PRELUDE_FIG_WIDTH: f64 = DEFAULT_FIG_DEVICE_WIDTH;
@@ -107,28 +107,23 @@ impl EnginePool {
                 chunk.label
             )
         })?;
-        let has_error = items
+        let failure = items
             .iter()
-            .any(|item| item.item_type == ResultItemType::Error);
-        if has_error && (!chunk.exec_options.error || !chunk.exec_options.store_set.is_empty()) {
-            let message = items
-                .iter()
-                .find(|item| item.item_type == ResultItemType::Error)
-                .and_then(|item| {
-                    item.message
-                        .as_deref()
-                        .filter(|msg| !msg.is_empty())
-                        .or(item.error_name.as_deref())
-                })
-                .unwrap_or("execution failed");
-            return Err(anyhow!("chunk `{}` failed: {}", chunk.label, message));
-        }
-        if !has_error {
+            .find(|item| item.item_type == ResultItemType::Error);
+        if let Some(error) = failure {
+            if !chunk.exec_options.error || !chunk.exec_options.store_set.is_empty() {
+                return Err(anyhow!(
+                    "chunk `{}` failed: {}",
+                    chunk.label,
+                    failure_message(error)
+                ));
+            }
+        } else {
             self.capture_store_values(chunk)?;
         }
         Ok(chunk_result_document(
             chunk,
-            if has_error {
+            if failure.is_some() {
                 ChunkStatus::Error
             } else {
                 ChunkStatus::Ok
@@ -614,6 +609,26 @@ fn terminal_text(text: String) -> String {
     }
 }
 
+fn failure_message(item: &ResultItem) -> String {
+    if let Some(trace) = &item.traceback {
+        let message = trace.join("\n");
+        if !message.trim().is_empty() {
+            return message;
+        }
+    }
+    let message = [item.error_name.as_deref(), item.message.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(": ");
+    if message.is_empty() {
+        "execution failed".into()
+    } else {
+        message
+    }
+}
+
 fn normalize_engine_results(
     chunk: &ChunkSpec,
     figure: &FigureSpec,
@@ -639,15 +654,6 @@ fn normalize_engine_results(
                 }
             }
             EngineResult::Unavailable(_) => {}
-            EngineResult::Output(text)
-                if matches!(chunk.display_options.results, ResultsMode::Typst) =>
-            {
-                items.push(ResultItem::rich_data(
-                    ResultItemType::Display,
-                    "text/x-typst",
-                    Value::String(text),
-                ));
-            }
             EngineResult::Output(text) => {
                 items.push(ResultItem::stream(ResultItemName::Stdout, text))
             }
@@ -673,18 +679,11 @@ fn normalize_engine_results(
                 let mut data: super::model::MimeData =
                     serde_json::from_value(bundle["data"].take())?;
                 // Match the native engines: a table chunk must not capture plots.
-                if chunk.label.starts_with("tbl-")
-                    && data
-                        .keys()
-                        .any(|m| m.starts_with("image/") || m == "application/pdf")
-                {
-                    if let Some(Value::String(text)) = data.shift_remove("text/plain") {
-                        items.push(ResultItem::stream(
-                            ResultItemName::Stdout,
-                            terminal_text(text),
-                        ));
+                if chunk.label.starts_with("tbl-") {
+                    data.retain(|mime, _| !mime.starts_with("image/") && mime != "application/pdf");
+                    if data.is_empty() {
+                        continue;
                     }
-                    continue;
                 }
                 if let Some(Value::String(text)) = data.get_mut("text/plain") {
                     *text = terminal_text(std::mem::take(text));
@@ -829,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn typst_results_coerces_stdout_to_typst_mime() {
+    fn typst_results_preserve_stdout_for_later_display_changes() {
         let chunk = chunk(ResultsMode::Typst);
         let figure = figure_for(&chunk);
         let items = normalize_engine_results(
@@ -839,8 +838,50 @@ mod tests {
         )
         .unwrap();
 
-        let data = items[0].data.as_ref().unwrap();
-        assert_eq!(data["text/x-typst"], "#table()[x]");
+        assert_eq!(items[0].item_type, ResultItemType::Stream);
+        assert_eq!(items[0].text.as_deref(), Some("#table()[x]"));
+    }
+
+    #[test]
+    fn table_keeps_non_image_representations_and_execution_metadata() {
+        let mut chunk = chunk(ResultsMode::Render);
+        chunk.label = "tbl-data".into();
+        let bundle = serde_json::json!({
+            "output_type":"execute_result","execution_count":17,"metadata":{"extra":"yes"},
+            "data":{"image/png":"AA==","application/pdf":"AA==","text/x-typst":"#table()","application/json":[1,2]}
+        });
+        let items = normalize_engine_results(
+            &chunk,
+            &figure_for(&chunk),
+            vec![EngineResult::Rich(bundle)],
+        )
+        .unwrap();
+        let item = &items[0];
+        assert_eq!(item.item_type, ResultItemType::Result);
+        assert_eq!(item.execution_count, Some(17));
+        assert_eq!(item.metadata["extra"], "yes");
+        let data = item.data.as_ref().unwrap();
+        assert_eq!(data.len(), 2);
+        assert_eq!(data["application/json"], serde_json::json!([1, 2]));
+        assert_eq!(data["text/x-typst"], "#table()");
+    }
+
+    #[test]
+    fn kernel_failure_prefers_sanitized_traceback_then_name_and_value() {
+        let chunk = chunk(ResultsMode::Render);
+        let bundle = serde_json::json!({
+            "output_type":"error","ename":"ValueError","evalue":"bad",
+            "traceback":["line 4","\u{1b}[31mValueError: bad\u{1b}[0m"]
+        });
+        let mut items = normalize_engine_results(
+            &chunk,
+            &figure_for(&chunk),
+            vec![EngineResult::Rich(bundle)],
+        )
+        .unwrap();
+        assert_eq!(failure_message(&items[0]), "line 4\nValueError: bad");
+        items[0].traceback = None;
+        assert_eq!(failure_message(&items[0]), "ValueError: bad");
     }
 
     #[test]

@@ -938,7 +938,7 @@ print(x + 1)
         cell(&results, "chunk-1")["outputs"][0]["output_type"],
         "stream"
     );
-    assert_eq!(cell(&results, "chunk-1")["outputs"][0]["text"], "42");
+    assert_eq!(cell(&results, "chunk-1")["outputs"][0]["text"], "42\n");
 
     let preview = Command::new("typst")
         .args(["compile", "paper.typ", "preview.pdf", "--root", "."])
@@ -1172,7 +1172,7 @@ print("cached")
         cell(&results, "chunk-1")["metadata"]["calepin"]["options"]["fig-width"],
         "10%"
     );
-    assert_eq!(cell(&results, "chunk-1")["outputs"][0]["text"], "cached");
+    assert_eq!(cell(&results, "chunk-1")["outputs"][0]["text"], "cached\n");
     assert_eq!(
         std::fs::read_to_string(dir.path().join("cache-runs.txt")).unwrap(),
         "1"
@@ -2106,7 +2106,7 @@ print(region, min_count)
         &std::fs::read_to_string(dir.path().join(".calepin/paper/results.ipynb")).unwrap(),
     )
     .unwrap();
-    assert_eq!(cell(&results, "chunk-1")["outputs"][0]["text"], "NY 25");
+    assert_eq!(cell(&results, "chunk-1")["outputs"][0]["text"], "NY 25\n");
     assert_eq!(results["metadata"]["calepin"]["store"]["region"], "NY");
     assert!(!dir.path().join(".calepin/paper/vars.json").exists());
 }
@@ -2193,7 +2193,7 @@ print(region)
         &std::fs::read_to_string(dir.path().join(".calepin/paper/results.ipynb")).unwrap(),
     )
     .unwrap();
-    assert_eq!(cell(&results, "chunk-1")["outputs"][0]["text"], "CA");
+    assert_eq!(cell(&results, "chunk-1")["outputs"][0]["text"], "CA\n");
 }
 
 #[test]
@@ -2258,8 +2258,8 @@ labels = ["A", "B"]
         serde_json::json!(["A", "B"])
     );
     assert_eq!(results["cells"].as_array().unwrap().len(), 3);
-    assert_eq!(cell(&results, "chunk-2")["outputs"][0]["text"], "A");
-    assert_eq!(cell(&results, "chunk-3")["outputs"][0]["text"], "B");
+    assert_eq!(cell(&results, "chunk-2")["outputs"][0]["text"], "A\n");
+    assert_eq!(cell(&results, "chunk-3")["outputs"][0]["text"], "B\n");
     assert_eq!(
         std::fs::read_to_string(dir.path().join("writer-runs.txt")).unwrap(),
         "1"
@@ -2341,7 +2341,7 @@ enable_followup = True
     assert_eq!(results["cells"].as_array().unwrap().len(), 2);
     assert_eq!(
         cell(&results, "chunk-2")["outputs"][0]["text"],
-        "THEME_STORE_OK"
+        "THEME_STORE_OK\n"
     );
 }
 

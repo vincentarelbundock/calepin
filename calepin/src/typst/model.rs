@@ -568,6 +568,7 @@ pub struct LayoutPaths {
     pub input: PathBuf,
     pub input_rel: PathBuf,
     pub render_input: PathBuf,
+    pub entry_stem: String,
     pub work_dir: PathBuf,
     pub artifact_dir: PathBuf,
     pub results_path: PathBuf,
@@ -614,12 +615,7 @@ impl LayoutPaths {
     }
 
     pub fn entry_file_name(&self, name: &str) -> String {
-        let stem = self
-            .input_rel
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().to_string())
-            .unwrap_or_default();
-        crate::typst::paths::entry_file_name_for(&stem, name)
+        crate::typst::paths::entry_file_name_for(&self.entry_stem, name)
     }
 
     /// Every generated entry file for this document, for cleanup.

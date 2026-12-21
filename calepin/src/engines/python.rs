@@ -225,24 +225,22 @@ while True:
                     sys.stdout = old_stdout
                     sys.stderr = old_stderr
                     fd_capture.seek(0)
-                    fd_output = fd_capture.read().decode("utf-8", errors="replace").rstrip("\n")
+                    fd_output = fd_capture.read().decode("utf-8", errors="replace")
                     fd_capture.close()
 
                 # Chronological order within one statement: whatever print()
                 # wrote, then whatever reached fd 1 underneath it, then the
                 # value the statement evaluated to.
-                output = out_buf.getvalue().rstrip("\n")
-                if fd_output:
-                    output = f"{output}\n{fd_output}" if output else fd_output
+                output = out_buf.getvalue() + fd_output
                 if expr_repr is not None:
-                    output = f"{output}\n{expr_repr}" if output else expr_repr
+                    output += expr_repr + "\n"
                 if output:
                     # Flush accumulated source before output
                     parts.append(f"{sentinel}_SOURCE:" + "\n".join(src_buf))
                     src_buf = []
                     parts.append(f"{sentinel}_OUTPUT:{output}")
 
-                diagnostics = err_buf.getvalue().rstrip("\n")
+                diagnostics = err_buf.getvalue()
                 if diagnostics:
                     parts.append(f"{sentinel}_WARNING:{diagnostics}")
 
