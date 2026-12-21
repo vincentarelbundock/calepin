@@ -4,6 +4,7 @@
 
 - Before rebuilding a blog, [update each `blog.typ` that reads `results.json`](specs/notebook-runtime.md#upgrading-an-existing-blog) to load thumbnails from `results.ipynb`.
 - The first compile after upgrading reruns your code and saves results and figures in a single Jupyter notebook.
+- `calepin compile` and `calepin watch` use less memory for documents with large hidden outputs.
 - Calepin now rejects overlapping `compile` and `watch` commands for the same input to prevent incorrect results.
 - Automatic blog thumbnails now skip hidden results.
 - Keep Jupyter display updates in the same chunk as the original display.

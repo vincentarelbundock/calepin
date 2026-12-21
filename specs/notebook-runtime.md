@@ -76,6 +76,8 @@ See the [reader reference](../calepin/src/assets/typst-runtime/reader/README.md)
 
 ## Shared reader
 
+When rendering its own results, Calepin uses Typst’s native JSON reader and indexes cells by label. Generation checks, store lookups and source previews share that index. The runtime reconstructs presentation items only for outputs it renders, including results requested elsewhere with `calepin.results`. Hidden outputs stay in the notebook. This avoids retaining another copy of the full notebook in WebAssembly during watch updates.
+
 The [Rust crate](../calepin-reader) supplies the native cache reader and one WebAssembly binary shared by Typst and browser consumers. The plugin indexes each notebook once and returns descriptors, individual outputs, restored chunks and image bytes on demand. Typst owns layout and rendering. The JavaScript adapter uses one instance per notebook. Neither adapter needs to run user code.
 
 | Normalized field | Calepin schema 1 | Quarto 2 record version 1 |

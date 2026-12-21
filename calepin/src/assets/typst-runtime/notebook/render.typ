@@ -1029,7 +1029,7 @@
   if results-path == none or results-path == "" {
     return none
   }
-  let chunk = _result-chunk(label, config: runtime-config)
+  let chunk = _result-chunk(label, config: runtime-config, render: true)
   if chunk == none {
     panic("calepin results do not contain label `" + label + "`")
   }

@@ -46,6 +46,51 @@ macro_rules! skip_if_no_typst {
     };
 }
 
+#[test]
+fn managed_typst_items_match_the_notebook_reader() {
+    skip_if_no_typst!();
+    let dir = tempdir_in_manifest("calepin-runtime-test-");
+    write_runtime(dir.path()).unwrap();
+    let path = dir.path().join("results.ipynb");
+    write_cells(
+        &path,
+        json!([{
+            "cell_type":"code", "id":"one", "source":["x\n","y"],
+            "metadata":{"calepin":{"label":"fit","engine":"python","events":[
+                {"source":"x"}, {"output":0}, {"output":1,"diagnostic":"warning"},
+                {"source":"y"}, {"output":2}, {"output":3}, {"output":4}, {"output":5}, {"output":6}
+            ]}},
+            "outputs":[
+                {"output_type":"stream","name":"stdout","text":["  first\n","last \n"]},
+                {"output_type":"stream","name":"stderr","text":"warning\n"},
+                {"output_type":"execute_result","data":{"text/plain":["a","b"]},"metadata":{}},
+                {"output_type":"display_data","data":{"image/svg+xml":[SVG],"text/plain":"plot"},"metadata":{}},
+                {"output_type":"display_data","data":{"application/json":[1,2]},"metadata":{}},
+                {"output_type":"error","ename":"Error","evalue":"oops","traceback":["line","oops"]},
+                {"output_type":"error","ename":"Error","evalue":"fallback","traceback":[]}
+            ]
+        }]),
+    );
+    let book = calepin_reader::Notebook::parse(&std::fs::read(path).unwrap()).unwrap();
+    let expected = book.restore(&json!("fit")).unwrap().unwrap();
+    let input = dir.path().join("probe.typ");
+    std::fs::write(
+        &input,
+        r#"#import ".calepin/runtime/core/results.typ": _result-chunk
+#let config = (results: path("results.ipynb"))
+#let summary = _result-chunk("fit", config: config)
+#assert("items" not in summary)
+#assert(_result-chunk("absent", config: config) == none)
+#metadata(_result-chunk("fit", config: config, render: true)) <probe>"#,
+    )
+    .unwrap();
+    let actual: serde_json::Value =
+        serde_json::from_str(&typst_query(dir.path(), &input, "<probe>")).unwrap();
+    for field in ["items", "source", "engine", "label"] {
+        assert_eq!(actual[0]["value"][field], expected[field], "{field}");
+    }
+}
+
 fn typst_query(root: &Path, input: &Path, selector: &str) -> String {
     typst_query_with_inputs(root, input, selector, &["calepin-mode=query"])
 }
