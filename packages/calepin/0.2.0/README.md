@@ -5,7 +5,7 @@ Compile existing Calepin documents with the [native CLI](https://vincentarelbund
 ```typst
 #import "@preview/calepin:0.2.0": notebook
 
-#let book = notebook.load(json("analysis.ipynb"))
+#let book = notebook.open(path("analysis.ipynb"))
 #notebook.output(book, 0)
 ```
 

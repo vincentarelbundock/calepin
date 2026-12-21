@@ -148,6 +148,7 @@ Estimate #calepin.inline("python3", raw("6*7")) points.
             first["outputs"][0]["data"],
             {"text/plain": "summary", "application/json": [1, 2]},
         )
+        self.assertTrue(second["metadata"]["calepin"]["options"]["inline-output"])
         result = second["outputs"][0]
         self.assertEqual(result["output_type"], "execute_result")
         self.assertEqual(result["execution_count"], second["execution_count"])
@@ -183,6 +184,31 @@ Estimate #calepin.inline("python3", raw("6*7")) points.
         cell.outputs[1].data = {"image/png": "invalid!"}
         self.shared.write_text(json.dumps(book))
         self.read("#nb.image(b, 0, index: 1)", "Invalid base64 image")
+
+    def test_q2_and_jupyter_snapshots_are_independent(self):
+        fixture = ROOT / "calepin-reader/tests/quarto.ipynb"
+        nbformat.validate(json.loads(fixture.read_bytes()))
+        shutil.copyfile(fixture, self.shared)
+        notebook = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell("other")])
+        nbformat.write(notebook, self.root / "other.ipynb")
+        self.read("""#let q = nb.open(path("shared.ipynb"))
+#let other = nb.open(path("other.ipynb"))
+#assert.eq(q.dialect, "quarto2")
+#assert.eq(other.dialect, "jupyter")
+#assert.eq(nb.source(other, 0), "other")
+#assert.eq(nb.source(q, "fit"), nb.source(b, (id: "abc")))
+#assert.eq(nb.describe(q, 0).options.echo, false)
+#assert.eq(nb.describe(q, 1).kind, "inline")
+#assert.eq(nb.restore(q, "fit").items.at(1).type, "result")
+#assert.eq(nb.metadata(q, key: 0).quarto_future, "retained")
+#assert.eq(nb.data(q, "fit", index: 1), (1, 2))
+#assert.eq(str(nb.file(q, "assets/data.txt")), "abc")
+#assert(nb.stale(q, "fit", "different"))
+#assert(not nb.stale(q, "fit", nb.source(q, 0)))
+#nb.output(q, 0)
+#nb.output(q, 1)""")
+        self.command("typst", "compile", "--features", "html", "read.typ", "read.html")
+        self.assertIn("*hello*", (self.root / "read.html").read_text())
 
     def test_external_cells_are_data(self):
         v4 = nbformat.v4

@@ -135,7 +135,7 @@ fn write_wrapper(
              #let _calepin-verify-generation() = {{\n\
              \u{20}\u{20}let path = sys.inputs.at(\"calepin-results\", default: none)\n\
              \u{20}\u{20}if path != none and path != \"\" {{\n\
-             \u{20}\u{20}\u{20}\u{20}let actual = json(path).metadata.calepin.at(\"generation\", default: \"\")\n\
+             \u{20}\u{20}\u{20}\u{20}let actual = {RUNTIME_NS}.notebook.open(path).generation\n\
              \u{20}\u{20}\u{20}\u{20}if actual != _calepin-expected-generation {{\n\
              \u{20}\u{20}\u{20}\u{20}\u{20}\u{20}panic(\"Calepin results changed while this render was starting; Typst will retry with the completed build\")\n\
              \u{20}\u{20}\u{20}\u{20}}}\n\

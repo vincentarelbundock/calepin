@@ -19,7 +19,7 @@ The destination defaults to `paper.ipynb`. Use the same project root, config, ex
 
 ### Package layout
 
-The [reader directory](../calepin/src/assets/typst-runtime/reader) is both the source shipped by the Rust crate and a standalone Typst package. This arrangement lets a packaged crate build without access to the rest of the repository. The CLI embeds the reader and its codec, so a clean offline build requires no package download. It exports `calepin.notebook` from the root and per-document facades.
+The [reader directory](../calepin/src/assets/typst-runtime/reader) is both the source shipped by the Rust crate and a standalone Typst package. This arrangement lets a packaged crate build without access to the rest of the repository. The CLI embeds the compiled reader for offline use. It exports `calepin.notebook` from the root and per-document facades.
 
 The separate [Calepin 0.2.0 package](../packages/calepin/0.2.0) re-exports the reader as `notebook` and preserves the existing static fallback from 0.1.0. The native CLI rewrites Calepin package imports to the bundled runtime as before. Direct imports of the independent ipynb package use Typst's package resolver.
 
@@ -35,12 +35,27 @@ Place `analysis.ipynb` next to `report.typ` and use the local namespace.
 
 ```typst
 #import "@local/ipynb:0.1.0" as nb
-#let analysis = nb.load(json("analysis.ipynb"))
+#let analysis = nb.open(path("analysis.ipynb"))
 #nb.code(analysis, 0)
 #nb.output(analysis, 0)
 ```
 
-See the [reader reference](../calepin/src/assets/typst-runtime/reader/README.md) for the full API. The caller loads the file, so paths are relative to the calling document. Code indices exclude Markdown and raw cells. Explicit IDs and labels are separate selectors. Labels come from Calepin metadata or `quarto_label`. Ambiguous labels require an index or ID. Stored values are available only for records carrying Calepin store metadata.
+See the [reader reference](../calepin/src/assets/typst-runtime/reader/README.md) for the full API. Use a Typst path value to resolve the file relative to the calling document. Code indices exclude Markdown and raw cells. Explicit IDs and labels are separate selectors. Labels come from Calepin metadata or `quarto_label`. Ambiguous labels require an index or ID. Stored values are available only for records carrying Calepin store metadata.
+
+## Shared reader
+
+The [Rust crate](../calepin-reader) supplies the native cache reader and one WebAssembly binary shared by Typst and browser consumers. The plugin indexes each notebook once and returns descriptors, individual outputs, restored chunks and image bytes on demand. Typst owns layout and rendering. The JavaScript adapter uses one instance per notebook. Neither adapter needs to run user code.
+
+| Normalized field | Calepin schema 1 | Quarto 2 record version 1 |
+|---|---|---|
+| Label | `calepin.label` | `quarto_label` with `label` fallback |
+| Language | `calepin.engine` | `quarto_lang` |
+| Engine | `calepin.engine` | `quarto_engine` |
+| Options | `calepin.options` | Flat keys outside the `quarto_` namespace |
+| Inline expression | `options.inline-output` | `quarto_kind` |
+| Source | String | Joined array of lines |
+
+Keep Q2's `quarto_cell_id` separate from the Jupyter ID. Keep kernel, location and unknown metadata accessible. A Q2 supporting file can be read by exact key from `quarto_files`. External references, Pandoc transformations and Q2 cache validation stay with Quarto. Unknown extension versions fall back to standard Jupyter display. The managed Calepin runtime requires its own schema.
 
 ## Persistence contract
 
@@ -78,7 +93,7 @@ The managed runtime reconstructs statement ordering and relocation from this map
 
 The standalone reader renders code in a block containing inline raw text. This keeps imported source outside Calepin's executable fence query. Output text, Typst markup and Quarto Markdown are literal. The reader does not evaluate input code, follow saved paths, inject notebook HTML or run widgets. Use static alternatives for rich displays requiring browser scripts, Pandoc or Q2 supporting files. A supplied notebook is a snapshot and makes no freshness claim about an adjacent source file.
 
-Choose the preferred supported image first, then SVG, PNG, JPEG and paged PDF. HTML uses data URLs and skips PDF. A PDF-only image requires another representation for HTML. Paged output passes SVG bytes directly to Typst and decodes binary formats with the bundled [based 0.2.0](https://typst.app/universe/package/based/) WASM codec. Image decoding is lazy. Large notebooks still incur JSON parsing cost.
+Choose the preferred supported image first, then SVG, PNG, JPEG and paged PDF. HTML uses data URLs and skips PDF. A PDF-only image requires another representation for HTML. Paged output passes SVG bytes directly to Typst and decodes binary formats with the shared reader plugin. Image decoding is lazy. Large notebooks still incur JSON parsing cost.
 
 ### Cache lifecycle
 

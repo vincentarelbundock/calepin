@@ -16,24 +16,6 @@ fn has_command(command: &str) -> bool {
     testtools::command_available(command)
 }
 
-/// Reads `RESULT_SCHEMA_VERSION` out of the source that defines it. Writing the
-/// number here instead means every schema bump leaves this binary asserting
-/// against the old one, which is how it came to pin 2 after the bump to 3.
-fn calepin_results_schema_version() -> u64 {
-    const DECLARATION: &str = "pub const RESULT_SCHEMA_VERSION: u8 = ";
-    let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/typst/model.rs");
-    let source = std::fs::read_to_string(&model).expect("failed to read typst/model.rs");
-    let value = source
-        .split_once(DECLARATION)
-        .unwrap_or_else(|| panic!("{DECLARATION:?} not found in {}", model.display()))
-        .1;
-    value
-        .split(';')
-        .next()
-        .and_then(|digits| digits.trim().parse().ok())
-        .expect("RESULT_SCHEMA_VERSION is not a plain integer literal")
-}
-
 fn cell<'a>(record: &'a serde_json::Value, label: &str) -> &'a serde_json::Value {
     record["cells"]
         .as_array()
@@ -943,7 +925,7 @@ print(x + 1)
         serde_json::from_str(&std::fs::read_to_string(results_path).unwrap()).unwrap();
     assert_eq!(
         results["metadata"]["calepin"]["schema"],
-        calepin_results_schema_version()
+        calepin_reader::CALEPIN_SCHEMA
     );
     assert_eq!(
         cell(&results, "chunk-1")["metadata"]["calepin"]["engine"],

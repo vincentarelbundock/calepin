@@ -21,6 +21,7 @@
       out.insert(key, options.at(key))
     }
   }
+  out.insert("inline-output", options.at("inline-output"))
   out.insert("store-get", options.at("store-get"))
   out.insert("store-set", options.at("store-set"))
   out

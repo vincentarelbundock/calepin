@@ -3,7 +3,7 @@
 Run `uv run sandbox/embedded/run.py 3 7` from the repository root. The arguments
 select the number of four-figure sets and the number of timed runs per variant.
 Requires Typst with HTML support and Poppler's `pdftoppm`. The first run fetches
-Pillow and nbformat. The benchmark uses the production reader and its bundled codec.
+Pillow and nbformat. The benchmark uses the production reader plugin.
 
 The script builds a validated notebook with SVG, PNG, JPEG and PDF outputs.
 It compiles the notebook in a separate directory with no figure files, compares

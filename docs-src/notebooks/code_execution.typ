@@ -40,7 +40,7 @@ Another Calepin document can reuse the saved outputs without installing
 the original engines.
 
 ```typ
-#let book = calepin.notebook.load(json("paper.ipynb"))
+#let book = calepin.notebook.open(path("paper.ipynb"))
 #calepin.notebook.code(book, 0)
 #calepin.notebook.output(book, 0)
 ```

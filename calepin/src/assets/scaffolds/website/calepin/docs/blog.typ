@@ -22,7 +22,7 @@
     } else {
       let stem = path.slice(0, path.len() - 4)
       let results-path = "/.calepin/" + stem + "/results.ipynb"
-      let book = calepin.notebook.load(json(results-path))
+      let book = calepin.notebook.open(results-path)
       calepin.notebook.thumbnail(book, width: 1.2cm,
         alt: _meta(page, "title", default: "Post thumbnail"))
     }

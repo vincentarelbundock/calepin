@@ -179,10 +179,11 @@ fn is_whitespace_node(node: &Value) -> bool {
         .is_some_and(|s| s.trim().is_empty())
 }
 
-const BASE_CHUNK_KEYS: [&str; 7] = [
+const BASE_CHUNK_KEYS: [&str; 8] = [
     "body",
     "code",
     "crossref-labels",
+    "inline-output",
     "engine",
     "label",
     "kind",

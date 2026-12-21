@@ -15,7 +15,7 @@ Read it in another Calepin document with the existing runtime import.
 
 ```typst
 #import "/.calepin/calepin.typ" as calepin
-#let analysis = calepin.notebook.load(json("analysis.ipynb"))
+#let analysis = calepin.notebook.open(path("analysis.ipynb"))
 #calepin.notebook.output(analysis, 0)
 ```
 

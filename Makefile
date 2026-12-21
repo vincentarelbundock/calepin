@@ -89,6 +89,7 @@ clean:  ## Remove build artifacts
 # ==============================================================================
 
 test:  ## Run unit tests
+	cargo test -p calepin-reader
 	cargo test --manifest-path calepin/Cargo.toml
 	cargo test -p calepin-docs
 
@@ -207,3 +208,8 @@ api-reference:  ## Generate Typst API reference pages from a Python package (PAC
 		exit 1; \
 	}
 	cargo run -q -p calepin-docs -- "$(PACKAGE)" --out "$(if $(OUT),$(OUT),docs-src/reference/api)"
+
+.PHONY: reader-wasm
+reader-wasm:  ## Rebuild the shared Typst and browser notebook reader
+	cargo build --locked -p calepin-reader --profile reader --target wasm32-unknown-unknown
+	install -m 644 target/wasm32-unknown-unknown/reader/calepin_reader.wasm calepin/src/assets/typst-runtime/reader/reader.wasm

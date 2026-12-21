@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::typst::paths::ENTRY_FILE_NAMES;
 
-pub const RESULT_SCHEMA_VERSION: u8 = 1;
+pub const RESULT_SCHEMA_VERSION: u8 = calepin_reader::CALEPIN_SCHEMA;
 pub const DEFAULT_FIG_DEVICE_FORMAT: &str = "svg";
 pub const DEFAULT_FIG_DEVICE_DPI: u32 = 150;
 pub const DEFAULT_FIG_DEVICE_WIDTH: f64 = 6.0;
@@ -271,6 +271,8 @@ pub struct ExecOptions {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct DisplayOptions {
+    #[serde(default)]
+    pub inline_output: bool,
     pub echo: bool,
     pub results: ResultsMode,
     #[serde(default = "default_results_location")]

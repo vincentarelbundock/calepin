@@ -115,6 +115,7 @@ fn parse_display_options(
     fig_responsive: Option<bool>,
 ) -> Result<DisplayOptions> {
     Ok(DisplayOptions {
+        inline_output: bool_option(value, "inline-output", false)?,
         echo: bool_option(value, "echo", defaults.echo)?,
         results: results_option(value, "results", defaults.results)?,
         results_location: results_location_option(

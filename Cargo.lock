@@ -311,6 +311,7 @@ version = "0.0.67"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "calepin-reader",
  "clap",
  "ctrlc",
  "indexmap 2.14.0",
@@ -349,6 +350,15 @@ dependencies = [
  "ruff_python_parser",
  "ruff_text_size",
  "tempfile",
+]
+
+[[package]]
+name = "calepin-reader"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde_json",
+ "wasm-minimal-protocol",
 ]
 
 [[package]]
@@ -3857,6 +3867,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "venial"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61584a325b16f97b5b25fcc852eb9550843a251057a5e3e5992d2376f3df4bb2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3973,6 +3993,17 @@ dependencies = [
  "indexmap 2.14.0",
  "wasm-encoder",
  "wasmparser",
+]
+
+[[package]]
+name = "wasm-minimal-protocol"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a68dc57cf1a4c4e99a8dbe5a7d76f37bfd7db89860b6797c027027acf6da50a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "venial",
 ]
 
 [[package]]

@@ -14,9 +14,7 @@ use crate::config::{CalepinConfig, ExecutablePaths};
 use crate::typst::execute::{EnginePool, ExecutionConfig};
 use crate::typst::introspect::preprocess_metadata;
 use crate::typst::io::{ensure_parent, write_if_changed};
-use crate::typst::model::{
-    ChunkResultDocument, ChunkSpec, ChunkStatus, EngineName, LayoutPaths, RESULT_SCHEMA_VERSION,
-};
+use crate::typst::model::{ChunkResultDocument, ChunkSpec, ChunkStatus, EngineName, LayoutPaths};
 use crate::typst::paths::{
     artifact_reference, project_relative_path, resolve_layout, resolve_layout_in_dir, slash_path,
     CALEPIN_DIR,
@@ -549,19 +547,19 @@ fn apply_expansion_cache(plan: &mut PreprocessPlan) -> Result<bool> {
     let valid = fs::read(&plan.layout.results_path)
         .ok()
         .filter(|bytes| xxh3_64(bytes) == manifest.record_hash)
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .is_some_and(|record| {
-            let meta = &record["metadata"]["calepin"];
-            record["nbformat"] == 4
-                && meta["schema"] == RESULT_SCHEMA_VERSION
-                && meta["generation"] == manifest.generation
-                && meta["store"].as_object() == Some(&manifest.completed_store)
-                && record["cells"].as_array().is_some_and(|cells| {
-                    cells.len() == parsed_chunks.len()
-                        && cells.iter().zip(&parsed_chunks).all(|(cell, chunk)| {
-                            cell["metadata"]["calepin"]["label"] == chunk.label
-                        })
-                })
+        .and_then(|bytes| calepin_reader::Notebook::parse(&bytes).ok())
+        .is_some_and(|book| {
+            book.dialect == calepin_reader::Dialect::Calepin
+                && book.metadata["calepin"]["generation"] == manifest.generation
+                && book.store() == Some(&manifest.completed_store)
+                && book.cells().len() == parsed_chunks.len()
+                && book
+                    .cells()
+                    .iter()
+                    .zip(&parsed_chunks)
+                    .all(|(cell, chunk)| {
+                        cell.descriptor["label"] == chunk.label && !cell.is_stale(&chunk.code)
+                    })
         });
     if !valid {
         restore_initial_query_state(plan)?;

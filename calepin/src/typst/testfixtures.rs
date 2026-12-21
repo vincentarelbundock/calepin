@@ -23,6 +23,7 @@ pub fn exec_options() -> ExecOptions {
 
 pub fn display_options(results: ResultsMode) -> DisplayOptions {
     DisplayOptions {
+        inline_output: false,
         echo: true,
         results,
         results_location: ResultsLocation::Statement,

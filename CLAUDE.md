@@ -6,14 +6,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Calepin is a Rust CLI that turns `.typ` files into computational notebooks. It is Typst-native: executable code chunks live directly inside Typst documents (no Markdown layer). The CLI scans a document, executes its code chunks, and lets the real `typst` binary render the results in place. Native engines: `r`, `python`. Diagram engines: `mermaid`, `tikz`, `dot`, `d2` (stateless, always emit SVG). Any other fence language, including `julia` and `sh`, is treated as a Jupyter kernel name and routed through the Jupyter bridge; there is no `bash` alias for `sh`, and the kernel name must match (or version-prefix-match) an installed Jupyter kernel or the chunk is marked unavailable, with a warning on the terminal naming the chunk, engine, and reason (`--strict` or `CALEPIN_STRICT=1` turns that into an error).
 
-The Typst runtime is not one embedded file. `build.rs` bundles the Typst modules under `src/assets/typst-runtime/` and `runtime.rs` embeds the reader codec and license. At preprocess/compile time Calepin writes that bundle to `.calepin/runtime/`, plus a generated facade at `.calepin/calepin.typ` (imports the bundle and re-exports the public API) and a per-notebook binding that points the facade at that notebook's results and config. The same reader is packaged separately under `src/assets/typst-runtime/reader/`. Plain Typst uses the compatibility package for static listings and explicit notebook reads.
+The Typst runtime is not one embedded file. `build.rs` bundles the Typst modules under `src/assets/typst-runtime/` and `runtime.rs` embeds the WASM built from `calepin-reader/` with `make reader-wasm`. At preprocess/compile time Calepin writes that bundle to `.calepin/runtime/`, plus a generated facade at `.calepin/calepin.typ` (imports the bundle and re-exports the public API) and a per-notebook binding that points the facade at that notebook's results and config. The same reader is packaged separately under `src/assets/typst-runtime/reader/`. Plain Typst uses the compatibility package for static listings and explicit notebook reads.
 
 ## Commands
 
 The binary crate is nested at `calepin/`, so direct cargo invocations need `--manifest-path calepin/Cargo.toml`. The `Makefile` is the canonical entry point and wraps this for you.
 
 - `make build` / `make build-release` / `make install` (installs to `~/.cargo/bin`)
-- `make test` runs the suite: `cargo test --manifest-path calepin/Cargo.toml` plus the `calepin-docs` crate's tests
+- `make test` runs the suite: `cargo test --manifest-path calepin/Cargo.toml` plus the `calepin-docs` and `calepin-reader` tests
 - Single test: `cargo test --manifest-path calepin/Cargo.toml <test_name>`
 - `make check` for a fast `cargo check`
 - `cargo clippy --manifest-path calepin/Cargo.toml` for lints

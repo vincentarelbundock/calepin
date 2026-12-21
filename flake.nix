@@ -23,6 +23,8 @@
           || rel == "README.md"
           || rel == "calepin"
           || lib.hasPrefix "calepin/" rel
+          || rel == "calepin-reader"
+          || lib.hasPrefix "calepin-reader/" rel
           || rel == "calepin-docs"
           || lib.hasPrefix "calepin-docs/" rel
           || rel == "docs-src"

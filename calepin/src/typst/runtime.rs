@@ -242,12 +242,8 @@ pub(crate) fn write_runtime_with_syntax_theme_in_dir(
     }
 
     write_if_changed(
-        &generated_runtime_dir.join("reader/based.wasm"),
-        include_bytes!("../assets/typst-runtime/reader/based.wasm"),
-    )?;
-    write_if_changed(
-        &generated_runtime_dir.join("reader/LICENSE-based"),
-        include_bytes!("../assets/typst-runtime/reader/LICENSE-based"),
+        &generated_runtime_dir.join("reader/reader.wasm"),
+        include_bytes!("../assets/typst-runtime/reader/reader.wasm"),
     )?;
     let facade = calepin_dir.join(FACADE_FILE);
     write_if_changed(&facade, runtime_facade_source())?;

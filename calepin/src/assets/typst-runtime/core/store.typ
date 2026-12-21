@@ -24,7 +24,7 @@
     if document == none {
       (:)
     } else {
-      document.metadata.calepin.at("store", default: (:))
+      document.store
     }
   }
 }

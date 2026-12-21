@@ -9,6 +9,7 @@ on:
     paths: &site-paths
       - "docs-src/**"
       - "calepin/**"
+      - "calepin-reader/**"
       - "Cargo.lock"
       - "Makefile"
       - "flake.nix"

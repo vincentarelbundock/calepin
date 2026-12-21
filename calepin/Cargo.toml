@@ -15,6 +15,7 @@ inherits = "release"
 debug = true
 
 [dependencies]
+calepin-reader = { version = "0.1.0", path = "../calepin-reader" }
 base64 = "0.22"
 sha2 = "0.10"
 clap = { version = "4", features = ["derive"] }
