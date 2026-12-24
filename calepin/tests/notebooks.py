@@ -756,7 +756,7 @@ SVG('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="10"/>')
         html = (self.root / "read.html").read_text()
         self.assertIn("data:image/svg+xml;base64,", html)
         self.assertIn("Preview", html)
-        self.assertIn("pt", html.split("height:auto;width:")[1].split('"')[0])
+        self.assertRegex(html, r"width:\s*28\.3\d*pt")
         cell.outputs[1].data = {"image/png": "invalid!"}
         self.shared.write_text(json.dumps(book))
         self.read("#nb.image(b, 0, index: 1)", "Invalid base64 image")
