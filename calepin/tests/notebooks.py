@@ -7,6 +7,7 @@ import base64
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -125,7 +126,7 @@ plt.show()
         png = book["cells"][1]["outputs"][0]["data"]["image/png"]
         self.assertTrue(base64.b64decode(png, validate=True).startswith(b"\x89PNG"))
         self.command(*export)
-        self.assertIn("hidden code or results: 1, stored values: 1", self.stderr)
+        self.assertIn("hidden code, results or warnings: 1, stored values: 1", self.stderr)
         self.assertEqual(original, self.shared.read_bytes())
         self.shared.write_text("keep")
         self.command(*export, error="--force")
@@ -696,19 +697,42 @@ print("finished")
         self.command(CLI, "compile", "paper.typ")
         self.assertEqual(entries(), [])
 
-    def test_hidden_outputs_do_not_become_automatic_thumbnails(self):
-        cell = nbformat.v4.new_code_cell()
-        cell.metadata.calepin = {"label": "secret", "options": {"results": "hide"}}
-        cell.outputs = [
-            nbformat.v4.new_output("display_data", data={"image/png": "invalid!"})
-        ]
-        book = nbformat.v4.new_notebook(
-            cells=[cell], metadata={"calepin": {"schema": 1}}
-        )
-        self.shared.write_text(json.dumps(book))
-        self.read("#nb.thumbnail(b)")
+    def test_listing_shows_the_first_visible_figure(self):
+        site = self.root / "site"
+        site.mkdir()
+        (site / "calepin.toml").write_text('title = "Site"\nasset-dir = "_assets"\n')
+        (site / "index.typ").write_text("""#import "/_assets/calepin.typ"
+#for page in calepin.pages() [
+  #let figure = page.thumbnail
+  #if figure != none { image(figure, alt: page.path) }
+]
+""")
+        chunk = """#calepin.chunk("python3", label: "%s", results: "%s")[```
+from IPython.display import SVG
+SVG('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="10"/>')
+```]
+"""
+        header = '#import "/_assets/calepin.typ"\n'
 
-    def test_multiline_media_and_web_thumbnail(self):
+        def listed():
+            self.command(CLI, "compile", "-q", "site", "out")
+            html = (self.root / "out/index.html").read_text().split("<body", 1)[1]
+            images = re.findall(r'<img[^>]*src="data:image/svg[^,]*,([^"]*)"', html)
+            return [base64.b64decode(image).decode() for image in images]
+
+        post = site / "post.typ"
+        post.write_text(
+            header + chunk % ("a", "hide", 71) + chunk % ("b", "render", 72)
+        )
+        (site / "plain.typ").write_text("No figure here.\n")
+        images = listed()
+        self.assertEqual(len(images), 1)
+        self.assertIn('width="72"', images[0])
+        # Hiding the figure later removes it from the listing as well.
+        post.write_text(post.read_text().replace("render", "hide"))
+        self.assertEqual(listed(), [])
+
+    def test_multiline_media(self):
         cell = nbformat.v4.new_code_cell()
         del cell["id"]
         cell.outputs = [
@@ -727,7 +751,7 @@ print("finished")
         ]
         book = {"nbformat": 4, "nbformat_minor": 4, "metadata": {}, "cells": [cell]}
         self.shared.write_text(json.dumps(book))
-        self.read('#nb.thumbnail(b, width: 1cm, alt: "Preview")')
+        self.read('#nb.image(b, 0, index: 1, width: 1cm, alt: "Preview")')
         self.command("typst", "compile", "--features", "html", "read.typ", "read.html")
         html = (self.root / "read.html").read_text()
         self.assertIn("data:image/svg+xml;base64,", html)

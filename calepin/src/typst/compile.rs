@@ -330,6 +330,16 @@ fn output_extension(format: Option<OutputFormat>) -> &'static str {
     format.unwrap_or(OutputFormat::Pdf).extension()
 }
 
+/// Blog listings created by 0.0.67 or earlier read figures from a file that Calepin no
+/// longer writes. Typst can only say that the file is missing.
+fn legacy_results_hint(stderr: &str) -> &'static str {
+    if stderr.contains("file not found") && stderr.contains("results.json") {
+        "\nCalepin now saves results in `results.ipynb`. To update a blog listing, see https://github.com/vincentarelbundock/calepin/blob/main/specs/notebook-runtime.md#upgrading-an-existing-blog"
+    } else {
+        ""
+    }
+}
+
 /// Where this command renders images to, when it renders images at all.
 pub(crate) fn rendered_images(
     input: &Path,
@@ -503,7 +513,10 @@ pub fn compile_with_typst(
     );
     let diagnostics =
         run_typst_diagnostics(typst, "run typst compile", &args, &layout.root, |stderr| {
-            format!("typst compile failed:\n{stderr}")
+            format!(
+                "typst compile failed:\n{stderr}{}",
+                legacy_results_hint(stderr)
+            )
         })?;
     if !diagnostics.is_empty() {
         progress.suspend(|| eprintln!("{diagnostics}"));

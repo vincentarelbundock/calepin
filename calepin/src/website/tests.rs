@@ -4237,13 +4237,12 @@ fn build_pages_index_resolves_titles_and_excludes_fallback_page() {
     let home = PathBuf::from("/site/docs/index.typ");
     let fallback = PathBuf::from("/site/docs/404.typ");
     let typ_files = vec![fallback, post.clone(), home.clone()];
-    let sections = Vec::new();
     let raw = serde_json::json!({"title": "First Post", "date": "2026-06-10"});
     let meta = PageMetaMap::from([(post.clone(), page_meta_from_value(&raw))]);
     let pdf_files = BTreeSet::from([post.clone()]);
 
     let page_info = build_page_info(src, &typ_files, &meta, &pdf_files, &None).unwrap();
-    let index = build_pages_index(src, &typ_files, &sections, &meta, &page_info);
+    let index = build_pages_index(src, &typ_files, Path::new(".calepin"), &meta, &page_info);
 
     let entries = index.as_array().unwrap();
     assert_eq!(entries.len(), 2);
@@ -4366,7 +4365,7 @@ fn pages_index_excerpt_prefers_authored_summary_over_page_body() {
     ]);
     let page_info = build_page_info(src, &typ_files, &meta, &BTreeSet::new(), &None).unwrap();
 
-    let index = build_pages_index(src, &typ_files, &Vec::new(), &meta, &page_info);
+    let index = build_pages_index(src, &typ_files, Path::new(".calepin"), &meta, &page_info);
 
     let entries = index.as_array().unwrap();
     assert_eq!(entries[0]["excerpt"], "Authored summary.");

@@ -12,21 +12,9 @@
 #let _date(page) = _meta(page, "date", default: "")
 
 #let _listing-thumbnail(page) = {
-  let thumbnail = _meta(page, "thumbnail", default: none)
-  if thumbnail != none {
-    thumbnail
-  } else {
-    let path = page.at("path", default: none)
-    if type(path) != str or not path.ends-with(".typ") {
-      none
-    } else {
-      let stem = path.slice(0, path.len() - 4)
-      let results-path = "/.calepin/" + stem + "/results.ipynb"
-      let book = calepin.notebook.open(results-path)
-      calepin.notebook.thumbnail(book, width: 1.2cm,
-        alt: _meta(page, "title", default: "Post thumbnail"))
-    }
-  }
+  // Calepin saves the first figure of each page for listings.
+  let automatic = page.at("thumbnail", default: none)
+  _meta(page, "thumbnail", default: automatic)
 }
 
 #let _listing-asset(path) = {
@@ -62,9 +50,7 @@
     for (index, page) in items.enumerate() {
       let thumbnail = _listing-thumbnail(page)
       let date = _meta(page, "date", default: "")
-      if type(thumbnail) == content {
-        cells.push(thumbnail)
-      } else if thumbnail != none {
+      if thumbnail != none {
         cells.push(image(_listing-asset(thumbnail), width: 1.2cm))
       } else {
         cells.push([])

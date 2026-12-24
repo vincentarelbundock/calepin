@@ -416,7 +416,7 @@ pub fn handle_export(args: crate::cli::ExportArgs) -> Result<()> {
     let (cells, stored) = super::results::hidden_content(&bytes)?;
     if !is_quiet() && (cells > 0 || stored > 0) {
         eprintln!(
-            "note: {} includes content the document may not show: chunks with hidden code or results: {cells}, stored values: {stored}. Review it before sharing.",
+            "note: {} includes content the document may not show: chunks with hidden code, results or warnings: {cells}, stored values: {stored}. Review it before sharing.",
             target.display()
         );
     }

@@ -49,25 +49,6 @@ fn query(request: &[u8]) -> Result<Vec<u8>> {
                 .iter()
                 .map(|cell| &cell.descriptor)
                 .collect::<Vec<_>>()),
-            Some("thumbnail") => {
-                for cell in book.cells() {
-                    // A blog listing can publish a thumbnail automatically.
-                    // Hidden outputs remain available for explicit reads.
-                    if book.dialect == Dialect::Calepin
-                        && cell.descriptor["options"]["results"] == "hide"
-                    {
-                        continue;
-                    }
-                    for output in &cell.outputs {
-                        if let Some(mime) = image_mime(output, true) {
-                            return Ok(json!({"mime":mime,"value":output["data"][mime]})
-                                .to_string()
-                                .into_bytes());
-                        }
-                    }
-                }
-                Value::Null
-            }
             Some(op) => {
                 let cell = book.cell(key)?;
                 match op {

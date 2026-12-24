@@ -14,33 +14,22 @@ Try the new CLI on a separate copy. Check tables, figures, references and blog t
 
 ## Upgrading an existing blog
 
-If your site's `blog.typ` reads `results.json`, update it before rebuilding. The first compile renames each old `results.json` to `results.legacy.json`, so a listing that still reads it stops the build with a missing-file error instead of showing outdated thumbnails. Run `calepin new website fresh-site` in a temporary directory, adding `--theme academic` for an academic site. Copy `fresh-site/blog.typ` and any localized versions such as `fresh-site/fr/blog.typ` to the corresponding locations in your site. If you customized the listing, merge both changes below instead.
+If your site's `blog.typ` reads `results.json`, update it before rebuilding. The first compile renames each old `results.json` to `results.legacy.json`, so a listing that still reads it stops the build with a missing-file error instead of showing outdated thumbnails.
 
-1. In `_listing-thumbnail`, replace the old JSON lookup and image loop after the `stem` declaration with the following code.
+Replace the whole `_listing-thumbnail` function in `blog.typ`, and in localized versions such as `fr/blog.typ`, with the following. The rest of the file stays the same.
 
-   ```typ
-   let book = calepin.notebook.open("/.calepin/" + stem + "/results.ipynb")
-   calepin.notebook.thumbnail(book, width: 1.2cm,
-     alt: _meta(page, "title", default: "Post thumbnail"))
-   ```
+```typ
+#let _listing-thumbnail(page) = {
+  let automatic = page.at("thumbnail", default: none)
+  _meta(page, "thumbnail", default: automatic)
+}
+```
 
-2. In `listing`, handle embedded content before the existing branch for explicit image paths. Keep the final fallback for missing thumbnails.
-
-   ```typ
-   if type(thumbnail) == content {
-     cells.push(thumbnail)
-   } else if thumbnail != none {
-     cells.push(image(_listing-asset(thumbnail), width: 1.2cm))
-   } else {
-     cells.push([])
-   }
-   ```
-
-Use your configured asset directory in place of `.calepin` if it differs. Recompile the whole website to refresh the posts and their thumbnails. If a failed first build left an incomplete output directory, choose a new empty destination.
+Calepin saves the first visible figure of each page as a small file and lists its path as `thumbnail` in `calepin.pages()`. Recompile the whole website to refresh the listing.
 
 ## Build and use
 
-Existing documents retain the same Calepin imports, fences, options, references and store syntax. Recompile once to regenerate old caches. The CLI does not read legacy results or figure trees. It renames an old `results.json` to `results.legacy.json` and leaves the figures in place. Use the ordinary clean command if you want to remove them.
+Existing documents retain the same Calepin imports, fences, options, references and store syntax. Recompile once to regenerate old caches. The CLI does not read legacy results or figure trees. It renames an old `results.json` to `results.legacy.json` and its `figures` directory to `figures.legacy`. A document that includes a file from `figures` therefore stops with an error instead of showing an old figure. Use the ordinary clean command if you want to remove them.
 
 ```sh
 calepin compile paper.typ
@@ -122,7 +111,7 @@ The standalone reader renders code in a block containing inline raw text. This k
 
 Choose the preferred supported image first, then SVG, PNG, JPEG and paged PDF. HTML uses data URLs and skips PDF. A PDF-only image requires another representation for HTML. Paged output passes SVG bytes directly to Typst and decodes binary formats with the shared reader plugin. Image decoding is lazy. Large notebooks still incur JSON parsing cost.
 
-Automatic blog thumbnails skip Calepin cells with hidden results. The notebook still contains those outputs, and callers can read them explicitly.
+Listing thumbnails skip cells with hidden results. The notebook still contains those outputs.
 
 ### Cache lifecycle
 

@@ -12,7 +12,7 @@ pub(crate) mod option_table;
 pub(crate) mod paths;
 pub(crate) mod preprocess;
 mod query;
-mod results;
+pub(crate) mod results;
 mod run;
 mod runtime;
 mod script;

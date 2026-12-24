@@ -20,7 +20,6 @@ Pass a zero-based code cell index, an explicit Jupyter ID such as `(id: "cell-2"
 - `nb.code(book, key, lang: auto)` shows source code.
 - `nb.output(book, key)` renders all stored outputs in order. Use `index: 0` to select the first output and optionally `mime: "text/plain"` to choose a representation.
 - `nb.image(book, key, index: 0, width: 100%, alt: none)` selects among images only. Wrap the result in a Typst figure for a caption and reference.
-- `nb.thumbnail(book, width: 100%, alt: none)` returns the first SVG, PNG or JPEG in the notebook, or `none` if there is no suitable image.
 - `nb.data(book, key, index: 0, mime: "application/json")` returns a value from a rich output. The index counts all outputs. JSON arrays stay arrays.
 - `nb.value(book, "n", default: 0)` reads a Calepin store key. The default is optional.
 

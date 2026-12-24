@@ -498,8 +498,7 @@ fn build_site(args: WebsiteBuildOptions) -> Result<WebsiteBuildResult> {
     let sidebar_sections = nav_from_plans(&section_plans, &page_meta, &page_info, &mut icon_cache)?;
     let menus = menus_from_plan(&menus_plan, &page_meta, &page_info, &mut icon_cache)?;
     let nav_signature = navigation_signature(&sidebar_sections) ^ menus_signature(&menus);
-    let pages_index =
-        build_pages_index(&src_dir, &typ_files, &section_plans, &page_meta, &page_info);
+    let pages_index = build_pages_index(&src_dir, &typ_files, &asset_dir, &page_meta, &page_info);
     let pages_index_json = serde_json::to_string_pretty(&pages_index)?;
     let pages_signature = xxh3_64(pages_index_json.as_bytes());
     write_pages_index(&typ_files, &pages_index_json, &asset_dir)?;

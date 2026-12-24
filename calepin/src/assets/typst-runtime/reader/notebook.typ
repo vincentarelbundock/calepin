@@ -60,13 +60,6 @@
   }
 }
 
-#let thumbnail(book, width: 100%, alt: none) = {
-  let item = _query(book, "thumbnail", none)
-  if item != none {
-    context media.render(item.mime, item.value, target() == "html", width, alt)
-  }
-}
-
 #let _render(items, mime, key, web) = {
   for item in items {
     let kind = item.output_type

@@ -15,6 +15,7 @@ use crate::typst::preprocess::{
     preprocess_plan_cache_hit, preprocess_plan_chunk_count, refresh_cached_preprocess_output,
     PreprocessOptions, PreprocessOutput, PreprocessPlan,
 };
+use crate::typst::results::save_thumbnail;
 use crate::utils::progress::{Progress, ProgressManager};
 
 fn pluralize<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
@@ -187,7 +188,9 @@ pub(super) fn preprocess_documents(
             .with_context(|| format!("failed to scan {}", input.display()))?;
             let work = if preprocess_plan_cache_hit(&mut plan)? {
                 page_progress.finish(format!("[cache] scan {rel}"));
-                WebsitePreprocessWork::Cached(Box::new(refresh_cached_preprocess_output(plan)?))
+                let output = refresh_cached_preprocess_output(plan)?;
+                save_thumbnail(&output.layout)?;
+                WebsitePreprocessWork::Cached(Box::new(output))
             } else {
                 let chunk_count = preprocess_plan_chunk_count(&plan);
                 let chunk_label = chunk_count_label(chunk_count);
@@ -247,6 +250,7 @@ pub(super) fn preprocess_documents(
                     (run_chunk_count > 0).then_some(&run_progress),
                 )
                 .with_context(|| format!("failed to run chunks for {}", input.display()))?;
+                save_thumbnail(&output.layout)?;
                 if run_chunk_count > 0 && chunk_count == 0 {
                     run_progress.inc(1);
                 }
