@@ -21,7 +21,7 @@ use crate::typst::paths::{
 };
 use crate::typst::query::{parse_chunks_with_warnings, parse_setup_config};
 use crate::typst::results::{
-    build_results_document_with_store, refresh_cached_results_metadata, write_results,
+    build_results_document_with_store, updated_record, write_record, write_results,
 };
 use crate::typst::runtime::{
     write_notebook_binding, write_runtime_with_syntax_theme, write_runtime_with_syntax_theme_in_dir,
@@ -35,10 +35,7 @@ const PAGE_META_FILE: &str = "page-meta.json";
 const EXPANSION_MANIFEST_FILE: &str = "expansion.json";
 const EXPANSION_MANIFEST_SCHEMA: u8 = 3;
 
-use fingerprint::{
-    preprocess_cache_hit, preprocess_fingerprint, write_preprocess_fingerprint,
-    ExecutionFingerprintInputs,
-};
+use fingerprint::{preprocess_fingerprint, ExecutionFingerprintInputs};
 use image_meta::write_image_meta;
 use staging::{
     notebook_template_context, raw_chunk_langs, write_query_wrapper, write_render_wrapper,
@@ -110,6 +107,8 @@ pub struct PreprocessPlan {
     staged_input: PathBuf,
     runtime_import: String,
     page_meta: Option<Value>,
+    /// Set once the saved results are known to match this plan.
+    cached: Option<ValidatedSnapshot>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -139,15 +138,8 @@ pub fn preprocess_plan_cache_hit(plan: &mut PreprocessPlan) -> Result<bool> {
     if plan.force {
         return Ok(false);
     }
-    if !preprocess_cache_hit(&plan.layout, plan.fingerprint)? {
-        return Ok(false);
-    }
-    let Some(snapshot) = validated_snapshot(plan, CacheUse::Compile)? else {
-        return Ok(false);
-    };
-    write_final_render_wrapper(plan, &snapshot.generation)?;
-    let _ = fs::remove_file(&plan.query_store_path);
-    Ok(true)
+    plan.cached = validated_snapshot(plan, CacheUse::Compile)?;
+    Ok(plan.cached.is_some())
 }
 
 pub fn preprocess_plan_chunk_count(plan: &PreprocessPlan) -> usize {
@@ -159,36 +151,35 @@ pub fn preprocess_plan_into_chunks(plan: PreprocessPlan) -> Vec<ChunkSpec> {
     plan.chunks
 }
 
-pub fn preprocess_cached_output(plan: PreprocessPlan) -> PreprocessOutput {
-    PreprocessOutput {
-        layout: plan.layout,
-        executables: plan.executables,
-        theme: plan.theme,
-        store: plan.store,
-    }
-}
-
-pub fn refresh_cached_preprocess_output(plan: PreprocessPlan) -> Result<PreprocessOutput> {
-    let mut manifest =
-        read_expansion_manifest(&plan.layout).context("missing expansion manifest")?;
-    let hash = refresh_cached_results_metadata(
-        &plan.layout.results_path,
-        &plan.chunks,
-        manifest.record_hash,
-    )?;
+/// Finish a plan whose saved results are current. Display options may have
+/// changed since they were saved, so bring the record up to date first.
+pub fn refresh_cached_preprocess_output(mut plan: PreprocessPlan) -> Result<PreprocessOutput> {
+    let ValidatedSnapshot {
+        bytes,
+        mut manifest,
+    } = plan
+        .cached
+        .take()
+        .context("the saved results were not checked against this plan")?;
+    let bytes = updated_record(bytes, &plan.chunks)?;
+    let hash = xxh3_64(&bytes);
     if hash != manifest.record_hash {
+        write_record(&plan.layout.results_path, &bytes)?;
         manifest.record_hash = hash;
-        write_if_changed(
-            &expansion_manifest_path(&plan.layout),
-            serde_json::to_vec_pretty(&manifest)?,
-        )?;
+        write_manifest(&plan.layout, &manifest)?;
     }
+    write_final_render_wrapper(&mut plan, &manifest.generation)?;
     let _ = fs::remove_file(&plan.query_store_path);
     write_notebook_binding(&plan.layout, &plan.raw_languages)?;
     if !plan.quiet && plan.status {
         eprintln!("[cache] {}", display_input(&plan));
     }
-    Ok(preprocess_cached_output(plan))
+    Ok(PreprocessOutput {
+        layout: plan.layout,
+        executables: plan.executables,
+        theme: plan.theme,
+        store: plan.store,
+    })
 }
 
 pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessPlan> {
@@ -242,14 +233,9 @@ pub fn export_snapshot(
             "cannot overwrite the managed notebook with an export"
         );
     }
-    let snapshot = if preprocess_cache_hit(&plan.layout, plan.fingerprint)? {
-        validated_snapshot(&mut plan, CacheUse::Export)?
-    } else {
-        None
-    }
-    .context(STALE_EXPORT)?;
+    let snapshot = validated_snapshot(&mut plan, CacheUse::Export)?.context(STALE_EXPORT)?;
     // Never reopen the live notebook. A watcher may already have replaced it.
-    super::results::updated_record(snapshot.bytes, &plan.chunks)
+    updated_record(snapshot.bytes, &plan.chunks)
 }
 
 const STALE_EXPORT: &str =
@@ -465,6 +451,7 @@ fn prepare_plan(
         staged_input,
         runtime_import,
         page_meta: metadata.page_meta,
+        cached: None,
     })
 }
 
@@ -516,8 +503,16 @@ fn write_expansion_manifest(
         stabilized_chunks: plan.chunks.clone(),
         writers: writer_provenance(&plan.chunks),
     };
-    let bytes = serde_json::to_vec_pretty(&manifest)?;
-    write_if_changed(expansion_manifest_path(&plan.layout).as_path(), bytes)
+    write_manifest(&plan.layout, &manifest)
+}
+
+/// Written last: until the manifest matches the record, the next run executes
+/// the chunks again.
+fn write_manifest(layout: &LayoutPaths, manifest: &ExpansionManifest) -> Result<()> {
+    write_if_changed(
+        &expansion_manifest_path(layout),
+        serde_json::to_vec_pretty(manifest)?,
+    )
 }
 
 fn read_expansion_manifest(layout: &LayoutPaths) -> Option<ExpansionManifest> {
@@ -537,9 +532,10 @@ fn restore_initial_query_state(plan: &mut PreprocessPlan) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
 struct ValidatedSnapshot {
     bytes: Vec<u8>,
-    generation: String,
+    manifest: ExpansionManifest,
 }
 
 enum CacheUse {
@@ -643,33 +639,19 @@ fn validated_snapshot(
         return Ok(None);
     }
 
-    let snapshot = fs::read(&plan.layout.results_path)
+    // Calepin wrote the record and its hash together, so matching bytes need
+    // no further inspection.
+    let bytes = fs::read(&plan.layout.results_path)
         .ok()
-        .filter(|bytes| xxh3_64(bytes) == manifest.record_hash)
-        .and_then(|bytes| {
-            let book = calepin_reader::Notebook::parse(&bytes).ok()?;
-            Some((bytes, book))
-        })
-        .filter(|(_, book)| {
-            book.dialect == calepin_reader::Dialect::Calepin
-                && book.metadata["calepin"]["generation"] == manifest.generation
-                && book.store() == Some(&manifest.completed_store)
-                && book.cells().len() == parsed_chunks.len()
-                && book
-                    .cells()
-                    .iter()
-                    .zip(&parsed_chunks)
-                    .all(|(cell, chunk)| {
-                        cell.descriptor["label"] == chunk.label && !cell.is_stale(&chunk.code)
-                    })
-        });
-    let Some((bytes, book)) = snapshot else {
+        .filter(|bytes| xxh3_64(bytes) == manifest.record_hash);
+    let Some(bytes) = bytes else {
         restore_initial_query_state(plan)?;
         return Ok(None);
     };
     if crate::cli::is_strict() {
-        for (cell, chunk) in book.cells().iter().zip(&parsed_chunks) {
-            let status = &cell.descriptor["status"];
+        let record: Value = serde_json::from_slice(&bytes)?;
+        for (index, chunk) in parsed_chunks.iter().enumerate() {
+            let status = &record["cells"][index]["metadata"]["calepin"]["status"];
             if status == "unavailable" || (status == "skipped" && chunk.exec_options.eval) {
                 // An engine may have been installed since the previous build.
                 if matches!(usage, CacheUse::Compile) {
@@ -685,14 +667,11 @@ fn validated_snapshot(
         }
     }
     plan.chunks = parsed_chunks;
-    plan.store = Value::Object(manifest.completed_store);
+    plan.store = Value::Object(manifest.completed_store.clone());
     plan.setup_config = setup_config;
     plan.page_meta = page_meta;
     plan.raw_languages = raw_languages_for_chunks(&plan.chunks);
-    Ok(Some(ValidatedSnapshot {
-        bytes,
-        generation: manifest.generation,
-    }))
+    Ok(Some(ValidatedSnapshot { bytes, manifest }))
 }
 
 fn writer_provenance(chunks: &[ChunkSpec]) -> std::collections::BTreeMap<String, String> {
@@ -1070,7 +1049,6 @@ pub fn execute_preprocess_plan_with_chunk_progress(
     let _ = fs::remove_file(&plan.query_store_path);
     write_notebook_binding(&plan.layout, &plan.raw_languages)?;
     write_expansion_manifest(&plan, &generation, record_hash, &completed_store)?;
-    write_preprocess_fingerprint(&plan.layout, plan.fingerprint)?;
     if plan.sync_pages {
         if let Err(error) = write_page_sync(&plan.executables.typst, &plan.layout, &plan.chunks) {
             if !plan.quiet {
@@ -1793,20 +1771,6 @@ mod tests {
     }
 
     #[test]
-    fn preprocess_cache_requires_results_and_matching_fingerprint() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = test_layout(dir.path());
-
-        write_preprocess_fingerprint(&layout, 0x2a).unwrap();
-        assert!(!preprocess_cache_hit(&layout, 0x2a).unwrap());
-
-        std::fs::create_dir_all(layout.results_path.parent().unwrap()).unwrap();
-        std::fs::write(&layout.results_path, "{}\n").unwrap();
-        assert!(preprocess_cache_hit(&layout, 0x2a).unwrap());
-        assert!(!preprocess_cache_hit(&layout, 0x2b).unwrap());
-    }
-
-    #[test]
     fn preprocess_cache_rejects_missing_expansion_manifest() {
         let dir = tempfile::tempdir().unwrap();
         let mut plan = cached_plan(dir.path());
@@ -1831,7 +1795,6 @@ mod tests {
         )
         .unwrap();
         write_results(&layout.results_path, &results).unwrap();
-        write_preprocess_fingerprint(&layout, fingerprint).unwrap();
         let mut executables = ExecutablePaths::defaults();
         executables.python = PathBuf::from("/no/such/python");
 
@@ -1861,6 +1824,7 @@ mod tests {
             staged_input: PathBuf::new(),
             runtime_import: String::new(),
             page_meta: None,
+            cached: None,
         }
     }
 
@@ -1879,7 +1843,7 @@ mod tests {
             .unwrap();
         record["metadata"]["calepin"]["store"] = serde_json::json!({"private":"different build"});
         write_results(&path, &record).unwrap();
-        let export = super::super::results::updated_record(snapshot.bytes, &plan.chunks).unwrap();
+        let export = updated_record(snapshot.bytes, &plan.chunks).unwrap();
         assert_eq!(xxh3_64(&export), hash);
         assert_ne!(export, fs::read(path).unwrap());
     }

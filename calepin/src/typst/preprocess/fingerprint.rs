@@ -1,5 +1,4 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -7,10 +6,7 @@ use serde::Serialize;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::config::ExecutablePaths;
-use crate::typst::io::write_if_changed;
 use crate::typst::model::{ChunkSpec, EngineName, ExecOptions, LayoutPaths};
-
-const PREPROCESS_FINGERPRINT_FILE: &str = "fingerprint.xxh3";
 
 pub(super) fn preprocess_fingerprint(
     layout: &LayoutPaths,
@@ -45,39 +41,6 @@ pub(super) struct ExecutionFingerprintInputs<'a> {
     pub cwd: &'a Path,
     pub timeout: Option<Duration>,
     pub store: &'a serde_json::Value,
-}
-
-pub(super) fn preprocess_cache_hit(layout: &LayoutPaths, fingerprint: u64) -> Result<bool> {
-    if !layout.results_path.is_file() {
-        return Ok(false);
-    }
-    Ok(read_preprocess_fingerprint(layout)? == Some(fingerprint))
-}
-
-fn preprocess_fingerprint_path(layout: &LayoutPaths) -> PathBuf {
-    layout.artifact_path(PREPROCESS_FINGERPRINT_FILE)
-}
-
-fn read_preprocess_fingerprint(layout: &LayoutPaths) -> Result<Option<u64>> {
-    let path = preprocess_fingerprint_path(layout);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to read {}", path.display()))
-        }
-    };
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    Ok(u64::from_str_radix(text, 16).ok())
-}
-
-pub(super) fn write_preprocess_fingerprint(layout: &LayoutPaths, fingerprint: u64) -> Result<()> {
-    let path = preprocess_fingerprint_path(layout);
-    let text = format!("{fingerprint:016x}\n");
-    write_if_changed(&path, text)
 }
 
 #[derive(Serialize)]

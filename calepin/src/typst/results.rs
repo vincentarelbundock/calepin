@@ -158,30 +158,16 @@ pub fn hidden_content(record: &[u8]) -> Result<(usize, usize)> {
 pub fn write_results(path: &Path, document: &Value) -> Result<u64> {
     let mut bytes = serde_json::to_vec(document)?;
     bytes.push(b'\n');
-    write_durably_if_changed(path, &bytes)?;
+    write_record(path, &bytes)?;
     Ok(xxh3_64(&bytes))
 }
 
-pub fn refresh_cached_results_metadata(
-    path: &Path,
-    chunks: &[ChunkSpec],
-    expected_hash: u64,
-) -> Result<u64> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("failed to read cached results {}", path.display()))?;
-    ensure!(
-        xxh3_64(&bytes) == expected_hash,
-        "cached notebook changed during rendering"
-    );
-    let updated = updated_record(bytes, chunks)?;
-    let hash = xxh3_64(&updated);
-    if hash != expected_hash {
-        write_durably_if_changed(path, &updated)?;
-    }
-    Ok(hash)
+pub fn write_record(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_durably_if_changed(path, bytes)
 }
 
-pub(super) fn updated_record(bytes: Vec<u8>, chunks: &[ChunkSpec]) -> Result<Vec<u8>> {
+/// Apply the chunks' current display options to a verified record.
+pub fn updated_record(bytes: Vec<u8>, chunks: &[ChunkSpec]) -> Result<Vec<u8>> {
     let mut document: Value =
         serde_json::from_slice(&bytes).context("failed to parse cached results")?;
     let cells = document["cells"]
@@ -258,14 +244,10 @@ mod tests {
             cell["metadata"]["calepin"]["events"],
             json!([{"source": "print(42)"},{"output": 0,"diagnostic": "warning"},{"output": 1}])
         );
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("results.ipynb");
-        let hash = write_results(&path, &record).unwrap();
         let mut current = chunk(label, "print(42)", ResultsMode::Render);
         current.display_options.echo = false;
-        let next = refresh_cached_results_metadata(&path, &[current], hash).unwrap();
-        let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(next, xxh3_64(&bytes));
+        let saved = serde_json::to_vec(&record).unwrap();
+        let bytes = updated_record(saved.clone(), &[current]).unwrap();
         let updated: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(updated["cells"][0]["id"], cell["id"]);
         assert_eq!(updated["cells"][0]["outputs"], cell["outputs"]);
@@ -273,7 +255,7 @@ mod tests {
             updated["cells"][0]["metadata"]["calepin"]["options"]["echo"],
             false
         );
-        assert!(refresh_cached_results_metadata(&path, &[], next).is_err());
+        assert!(updated_record(saved, &[]).is_err());
     }
 
     #[test]

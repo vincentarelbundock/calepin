@@ -63,6 +63,35 @@ class NotebookTests(unittest.TestCase):
             self.assertIn(error, result.stderr)
         return result.stdout
 
+    def test_website_rebuild_applies_changed_visibility(self):
+        site = self.root / "site"
+        site.mkdir()
+        (site / "calepin.toml").write_text('title = "Site"\n')
+        page = site / "index.typ"
+        source = """#import "/.calepin/calepin.typ"
+= Home
+
+#calepin.chunk("python", label: "a", echo: true)[```
+print(6 * 7000, "SECRET" + "CODE")
+```]
+"""
+        page.write_text(source)
+
+        def body():
+            # The head carries the page source for the source viewer.
+            self.command(CLI, "compile", "-q", "site", "out")
+            return (self.root / "out/index.html").read_text().split("<body", 1)[1]
+
+        first = body()
+        self.assertIn("7000", first)
+        self.assertIn("SECRETCODE", first)
+        for options, hidden in [
+            ("echo: false", "7000"),
+            ('echo: false, results: "hide"', "SECRETCODE"),
+        ]:
+            page.write_text(source.replace("echo: true", options))
+            self.assertNotIn(hidden, body())
+
     def read(self, body, error=None):
         (self.root / "read.typ").write_text(IMPORT + body)
         self.command("typst", "compile", "read.typ", error=error)

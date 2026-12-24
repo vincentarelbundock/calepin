@@ -11,9 +11,9 @@ use anyhow::{anyhow, Context, Result};
 use crate::html::HtmlSyntaxTheme;
 use crate::typst::paths::project_relative_path;
 use crate::typst::preprocess::{
-    execute_preprocess_plan_with_chunk_progress, prepare_preprocess_plan, preprocess_cached_output,
-    preprocess_plan_cache_hit, preprocess_plan_chunk_count, PreprocessOptions, PreprocessOutput,
-    PreprocessPlan,
+    execute_preprocess_plan_with_chunk_progress, prepare_preprocess_plan,
+    preprocess_plan_cache_hit, preprocess_plan_chunk_count, refresh_cached_preprocess_output,
+    PreprocessOptions, PreprocessOutput, PreprocessPlan,
 };
 use crate::utils::progress::{Progress, ProgressManager};
 
@@ -181,7 +181,7 @@ pub(super) fn preprocess_documents(
             .with_context(|| format!("failed to scan {}", input.display()))?;
             let work = if preprocess_plan_cache_hit(&mut plan)? {
                 page_progress.finish(format!("[cache] scan {rel}"));
-                WebsitePreprocessWork::Cached(Box::new(preprocess_cached_output(plan)))
+                WebsitePreprocessWork::Cached(Box::new(refresh_cached_preprocess_output(plan)?))
             } else {
                 let chunk_count = preprocess_plan_chunk_count(&plan);
                 let chunk_label = chunk_count_label(chunk_count);
