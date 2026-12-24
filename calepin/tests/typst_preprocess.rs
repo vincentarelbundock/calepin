@@ -923,10 +923,7 @@ print(x + 1)
     let results_path = dir.path().join(".calepin/paper/results.ipynb");
     let results: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(results_path).unwrap()).unwrap();
-    assert_eq!(
-        results["metadata"]["calepin"]["schema"],
-        calepin_reader::CALEPIN_SCHEMA
-    );
+    assert_eq!(results["metadata"]["calepin"]["schema"], 1);
     assert_eq!(
         cell(&results, "chunk-1")["metadata"]["calepin"]["engine"],
         "python"

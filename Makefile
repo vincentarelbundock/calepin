@@ -210,6 +210,6 @@ api-reference:  ## Generate Typst API reference pages from a Python package (PAC
 	cargo run -q -p calepin-docs -- "$(PACKAGE)" --out "$(if $(OUT),$(OUT),docs-src/reference/api)"
 
 .PHONY: reader-wasm
-reader-wasm:  ## Rebuild the shared Typst and browser notebook reader
-	cargo build --locked -p calepin-reader --profile reader --target wasm32-unknown-unknown
+reader-wasm:  ## Rebuild the notebook reader shipped in the Typst package
+	RUSTFLAGS="--remap-path-prefix=$(HOME)=" cargo build --locked -p calepin-reader --profile reader --target wasm32-unknown-unknown
 	install -m 644 target/wasm32-unknown-unknown/reader/calepin_reader.wasm calepin/src/assets/typst-runtime/reader/reader.wasm

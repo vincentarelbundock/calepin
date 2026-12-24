@@ -40,8 +40,7 @@ fn query(request: &[u8]) -> Result<Vec<u8>> {
             Some("info") => {
                 json!({
                     "dialect": book.dialect.name(),
-                    "store": book.store().cloned().unwrap_or_default(),
-                    "generation": book.metadata["calepin"]["generation"]
+                    "store": book.store().cloned().unwrap_or_default()
                 })
             }
             Some("metadata") => return Ok(book.metadata.to_string().into_bytes()),
@@ -50,7 +49,6 @@ fn query(request: &[u8]) -> Result<Vec<u8>> {
                 .iter()
                 .map(|cell| &cell.descriptor)
                 .collect::<Vec<_>>()),
-            Some("restore") => book.restore(key)?.unwrap_or(Value::Null),
             Some("thumbnail") => {
                 for cell in book.cells() {
                     // A blog listing can publish a thumbnail automatically.
@@ -78,9 +76,6 @@ fn query(request: &[u8]) -> Result<Vec<u8>> {
                     "source" => json!(cell.source),
                     "outputs" => {
                         return serde_json::to_vec(&cell.outputs).map_err(|e| e.to_string())
-                    }
-                    "stale" => {
-                        json!(cell.is_stale(q["source"].as_str().ok_or("Expected source text")?))
                     }
                     _ => return Err("Unknown notebook query".into()),
                 }
@@ -118,10 +113,4 @@ fn decode64(bytes: &[u8]) -> Result<Vec<u8>> {
 #[wasm_func]
 fn encode64(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(STANDARD.encode(bytes).into_bytes())
-}
-
-#[wasm_func]
-fn file(key: &[u8]) -> Result<Vec<u8>> {
-    let name = std::str::from_utf8(key).map_err(|e| e.to_string())?;
-    with_book(|book| book.file(name))
 }

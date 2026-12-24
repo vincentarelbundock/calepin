@@ -2,14 +2,14 @@
 
 ## Unreleased
 
-- Before rebuilding a blog, [update each `blog.typ` that reads `results.json`](specs/notebook-runtime.md#upgrading-an-existing-blog) to load thumbnails from `results.ipynb`. A listing that has not been updated now stops the build instead of showing outdated thumbnails.
+- Before rebuilding a blog, [update each `blog.typ` that reads `results.json`](https://github.com/vincentarelbundock/calepin/blob/main/specs/notebook-runtime.md#upgrading-an-existing-blog) to load thumbnails from `results.ipynb`. A listing that has not been updated now stops the build instead of showing outdated thumbnails.
 - The first compile after upgrading reruns your code and saves results and figures in a single Jupyter notebook.
 - `calepin compile` and `calepin watch` can use less memory for large outputs, especially hidden results and multiline text.
 - Calepin now rejects overlapping `compile` and `watch` commands for the same input to prevent incorrect results.
 - Automatic blog thumbnails now skip hidden results.
 - Keep Jupyter display updates in the same chunk as the original display.
 - Use `calepin export` to share saved results (it tells you when the notebook contains hidden code, hidden results or stored values) and `calepin.notebook` to read them in another document.
-- Read saved Jupyter, Quarto 2, and Calepin outputs in Typst without running the code.
+- Read saved Jupyter and Calepin outputs in Typst without running the code.
 
 ## 0.0.67
 

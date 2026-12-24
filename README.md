@@ -19,4 +19,4 @@ Read it in another Calepin document with the existing runtime import.
 #calepin.notebook.output(analysis, 0)
 ```
 
-The [`notebook` module](calepin/src/assets/typst-runtime/reader/README.md) also works with Jupyter and Quarto 2 execution records. The [record specification](specs/notebook-runtime.md) covers local installation, compatibility and testing.
+The [`notebook` module](calepin/src/assets/typst-runtime/reader/README.md) also works with Jupyter notebooks. The [record specification](specs/notebook-runtime.md) covers local installation, compatibility and testing.

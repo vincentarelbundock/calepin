@@ -1,5 +1,7 @@
 //! Read-only nbformat 4 snapshots. The source document and engine stay outside
 //! the reader. Unknown metadata stays available alongside the normalized view.
+// Shared with the CLI, which cleans engine output before saving it.
+#[path = "../../calepin/src/engines/terminal.rs"]
 mod terminal;
 pub use terminal::plain_text;
 
@@ -22,7 +24,6 @@ const IMAGES: [&str; 4] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
     Calepin,
-    Quarto2,
     Jupyter,
 }
 
@@ -30,7 +31,6 @@ impl Dialect {
     pub fn name(self) -> &'static str {
         match self {
             Self::Calepin => "calepin",
-            Self::Quarto2 => "quarto2",
             Self::Jupyter => "jupyter",
         }
     }
@@ -100,8 +100,6 @@ impl Notebook {
         let metadata = root["metadata"].take();
         let dialect = if metadata["calepin"]["schema"] == CALEPIN_SCHEMA {
             Dialect::Calepin
-        } else if metadata["quarto_record_version"] == 1 {
-            Dialect::Quarto2
         } else {
             Dialect::Jupyter
         };
@@ -142,50 +140,16 @@ impl Notebook {
                 "language":book.metadata["language_info"]["name"].as_str().or_else(|| book.metadata["kernelspec"]["language"].as_str()),
                 "engine":null, "label":null, "status":null, "options":{}
             });
-            match dialect {
-                Dialect::Calepin => {
-                    for key in ["label", "engine", "status", "options", "crossref-labels"] {
-                        if let Some(value) = cp.get(key) {
-                            description[key] = value.clone();
-                        }
-                    }
-                    description["language"] = cp["engine"].clone();
-                    if cp["options"]["inline-output"] == true {
-                        description["kind"] = json!("inline");
+            if dialect == Dialect::Calepin {
+                for key in ["label", "engine", "status", "options", "crossref-labels"] {
+                    if let Some(value) = cp.get(key) {
+                        description[key] = value.clone();
                     }
                 }
-                Dialect::Quarto2 => {
-                    for (key, field) in [
-                        ("quarto_kind", "kind"),
-                        ("quarto_engine", "engine"),
-                        ("quarto_kernel", "kernel"),
-                        ("quarto_location", "location"),
-                        ("quarto_cell_id", "quarto_cell_id"),
-                    ] {
-                        if let Some(value) = meta.get(key) {
-                            description[field] = value.clone();
-                        }
-                    }
-                    let options: Map<_, _> = meta
-                        .as_object()
-                        .ok_or("Expected Quarto cell metadata")?
-                        .iter()
-                        .filter(|(k, _)| !k.starts_with("quarto_"))
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect();
-                    description["options"] = Value::Object(options);
-                    description["label"] = meta["quarto_label"]
-                        .as_str()
-                        .or_else(|| meta["label"].as_str())
-                        .into();
+                description["language"] = cp["engine"].clone();
+                if cp["options"]["inline-output"] == true {
+                    description["kind"] = json!("inline");
                 }
-                Dialect::Jupyter => {
-                    // Positron exports may carry labels without Q2 record metadata.
-                    description["label"] = meta["quarto_label"].clone();
-                }
-            }
-            if dialect != Dialect::Calepin && meta["quarto_lang"].is_string() {
-                description["language"] = meta["quarto_lang"].clone();
             }
             if let Some(label) = description["label"].as_str() {
                 book.labels.entry(label.into()).or_default().push(index);
@@ -205,24 +169,6 @@ impl Notebook {
             });
         }
         Ok(book)
-    }
-
-    /// Return bytes for an exact Q2 embedded file key. Never resolve paths or URLs.
-    pub fn file(&self, name: &str) -> Result<Vec<u8>> {
-        if self.dialect != Dialect::Quarto2 {
-            return Err("Expected a Quarto 2 record".into());
-        }
-        let entry = &self.metadata["quarto_files"][name];
-        let payload = entry["data"]
-            .as_str()
-            .ok_or_else(|| format!("Missing embedded file {name}"))?;
-        let bytes = STANDARD
-            .decode(payload)
-            .map_err(|_| format!("Invalid embedded file {name}"))?;
-        if entry["size"].as_u64() != Some(bytes.len() as u64) {
-            return Err(format!("Incorrect embedded file size for {name}"));
-        }
-        Ok(bytes)
     }
 
     pub fn cells(&self) -> &[Cell] {
@@ -262,104 +208,6 @@ impl Notebook {
             .get(index)
             .ok_or_else(|| format!("Invalid code index {key} for {} cells", self.cells.len()))
     }
-
-    /// Return a common view for consumers that need ordered presentation items.
-    /// Only Calepin records carry a statement map. Never interpret arbitrary
-    /// Jupyter metadata as a trusted Calepin event stream.
-    pub fn restore(&self, key: &Value) -> Result<Option<Value>> {
-        if key
-            .as_str()
-            .is_some_and(|label| !self.labels.contains_key(label))
-        {
-            return Ok(None);
-        }
-        let cell = self.cell(key)?;
-        let mut chunk = cell.descriptor.clone();
-        let managed = self.dialect == Dialect::Calepin;
-        let events = managed
-            .then(|| cell.metadata["calepin"].get("events"))
-            .flatten();
-        let mut items = Vec::new();
-        if let Some(events) = events {
-            let Value::Array(events) = events else {
-                return Err("Invalid Calepin events".into());
-            };
-            let mut next = 0;
-            for event in events {
-                if let Some(source) = event["source"].as_str() {
-                    items.push(json!({"type":"source","text":source}));
-                } else {
-                    if event["output"] != next || next >= cell.outputs.len() {
-                        return Err("Invalid Calepin output order".into());
-                    }
-                    items.push(restore_item(
-                        &cell.outputs[next],
-                        event["diagnostic"].as_str(),
-                        managed,
-                    )?);
-                    next += 1;
-                }
-            }
-            if next != cell.outputs.len() {
-                return Err("Incomplete Calepin output order".into());
-            }
-        } else {
-            for output in &cell.outputs {
-                items.push(restore_item(output, None, managed)?);
-            }
-        }
-        chunk["source"] = cell.source.clone().into();
-        chunk["items"] = Value::Array(items);
-        Ok(Some(chunk))
-    }
-}
-
-fn restore_item(output: &Value, diagnostic: Option<&str>, managed: bool) -> Result<Value> {
-    // The legacy engine trimmed the end of each tagged stream before rendering.
-    // Keep that spacing in managed documents without altering notebook outputs.
-    let text = output["text"].as_str().unwrap_or_default();
-    let text = if managed { text.trim_end() } else { text };
-    if let Some(level) = diagnostic {
-        if output["output_type"] != "stream" {
-            return Err("Invalid Calepin diagnostic".into());
-        }
-        return Ok(json!({"type":"diagnostic","level":level,"text":text}));
-    }
-    Ok(match output["output_type"].as_str() {
-        Some("stream") => json!({"type":"stream","name":output["name"],"text":text}),
-        Some("error") => {
-            let trace = output["traceback"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join("\n");
-            let message = if trace.is_empty() {
-                output["evalue"].as_str().unwrap_or_default()
-            } else {
-                &trace
-            };
-            json!({"type":"error","message":message})
-        }
-        _ => {
-            let data = &output["data"];
-            if managed
-                && data["text/plain"].is_string()
-                && data["text/x-typst"].is_null()
-                && image_mime(output, false).is_none()
-            {
-                json!({"type":"stream","name":"stdout","text":data["text/plain"]})
-            } else {
-                let kind = if output["output_type"] == "execute_result" {
-                    "result"
-                } else {
-                    "display"
-                };
-                json!({"type":kind,"metadata":output["metadata"],"data":data})
-            }
-        }
-    })
 }
 
 fn image_mime(output: &Value, web: bool) -> Option<&'static str> {
@@ -394,10 +242,6 @@ pub fn decode(payload: &[u8]) -> Result<Vec<u8>> {
 }
 
 impl Cell {
-    pub fn is_stale(&self, source: &str) -> bool {
-        self.source != source
-    }
-
     pub fn image(&self, index: usize, web: bool) -> Result<(&'static str, Vec<u8>)> {
         let output = self
             .outputs

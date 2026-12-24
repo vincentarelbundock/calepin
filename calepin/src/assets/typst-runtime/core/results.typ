@@ -31,7 +31,7 @@
   if value.len() == 0 { "" } else { value.join("") }
 }
 
-// Mirror the managed presentation rules in calepin-reader::restore_item.
+// Turn one saved output into the item the renderer expects.
 // Do not transform structured JSON arrays or trim the saved notebook itself.
 #let _output-item(output, diagnostic: none) = {
   let kind = output.output_type

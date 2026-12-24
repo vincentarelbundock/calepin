@@ -2,7 +2,7 @@
 
 ## Ownership
 
-The native CLI queries a Typst document for executable chunks, runs them, and writes one nbformat 4.5 notebook per document. Typst handles typesetting. The `notebook` module of the `calepin` Typst package reads saved output from Jupyter, Quarto 2 and Calepin. It works with plain Typst and does not start a kernel.
+The native CLI queries a Typst document for executable chunks, runs them, and writes one nbformat 4.5 notebook per document. Typst handles typesetting. The `notebook` module of the `calepin` Typst package reads saved output from Jupyter and Calepin. It works with plain Typst and does not start a kernel.
 
 The original Typst document remains authoritative for prose, themes, computation order and references. The saved notebook contains code cells and outputs. An R and Python document can be viewed in Jupyter, but running it in a single kernel will not reproduce the mixed-engine session.
 
@@ -72,24 +72,15 @@ Place `analysis.ipynb` next to `report.typ` and use the local namespace.
 #nb.output(analysis, 0)
 ```
 
-See the [reader reference](../calepin/src/assets/typst-runtime/reader/README.md) for the full API. Use a Typst path value to resolve the file relative to the calling document. Code indices exclude Markdown and raw cells. Explicit IDs and labels are separate selectors. Labels come from Calepin metadata or `quarto_label`. Ambiguous labels require an index or ID. Stored values are available only for records carrying Calepin store metadata.
+See the [reader reference](../calepin/src/assets/typst-runtime/reader/README.md) for the full API. Use a Typst path value to resolve the file relative to the calling document. Code indices exclude Markdown and raw cells. Explicit IDs and labels are separate selectors. Labels come from Calepin metadata. Ambiguous labels require an index or ID. Stored values are available only for records carrying Calepin store metadata.
 
 ## Shared reader
 
 When rendering its own results, Calepin uses Typst’s native JSON reader and indexes cells by label. Generation checks, store lookups and source previews share that index. The runtime reconstructs presentation items only for outputs it renders, including results requested elsewhere with `calepin.results`. Hidden outputs stay in the notebook. This avoids retaining another copy of the full notebook in WebAssembly during watch updates.
 
-The [Rust crate](../calepin-reader) supplies the native cache reader and the WebAssembly binary behind `calepin.notebook`. The plugin indexes each notebook once and returns descriptors, individual outputs, restored chunks and image bytes on demand. Typst owns layout and rendering. It never runs user code.
+The [reader crate](../calepin-reader) is the source of the WebAssembly binary behind `calepin.notebook`. It is not published on its own, and the CLI does not link to it. The plugin indexes each notebook once and returns descriptors, individual outputs and image bytes on demand. Typst owns layout and rendering. It never runs user code.
 
-| Normalized field | Calepin schema 1 | Quarto 2 record version 1 |
-|---|---|---|
-| Label | `calepin.label` | `quarto_label` with `label` fallback |
-| Language | `calepin.engine` | `quarto_lang` |
-| Engine | `calepin.engine` | `quarto_engine` |
-| Options | `calepin.options` | Flat keys outside the `quarto_` namespace |
-| Inline expression | `options.inline-output` | `quarto_kind` |
-| Source | String | Joined array of lines |
-
-Keep Q2's `quarto_cell_id` separate from the Jupyter ID. Keep kernel, location and unknown metadata accessible. A Q2 supporting file can be read by exact key from `quarto_files`. External references, Pandoc transformations and Q2 cache validation stay with Quarto. Unknown extension versions fall back to standard Jupyter display. The managed Calepin runtime requires its own schema.
+Labels, engines and options come from `metadata.calepin`. Kernel, location and unknown metadata stay accessible. Unknown extension versions fall back to standard Jupyter display. The managed Calepin runtime requires its own schema.
 
 ## Persistence contract
 
@@ -127,7 +118,7 @@ The managed runtime reconstructs statement ordering and relocation from this map
 
 ### Rendering and trust
 
-The standalone reader renders code in a block containing inline raw text. This keeps imported source outside Calepin's executable fence query. Output text, Typst markup and Quarto Markdown are literal. The reader does not evaluate input code, follow saved paths, inject notebook HTML or run widgets. Use static alternatives for rich displays requiring browser scripts, Pandoc or Q2 supporting files. A supplied notebook is a snapshot and makes no freshness claim about an adjacent source file.
+The standalone reader renders code in a block containing inline raw text. This keeps imported source outside Calepin's executable fence query. Output text, Typst markup and Markdown are literal. The reader does not evaluate input code, follow saved paths, inject notebook HTML or run widgets. Use static alternatives for rich displays requiring browser scripts. A supplied notebook is a snapshot and makes no freshness claim about an adjacent source file.
 
 Choose the preferred supported image first, then SVG, PNG, JPEG and paged PDF. HTML uses data URLs and skips PDF. A PDF-only image requires another representation for HTML. Paged output passes SVG bytes directly to Typst and decodes binary formats with the shared reader plugin. Image decoding is lazy. Large notebooks still incur JSON parsing cost.
 
@@ -137,7 +128,7 @@ Automatic blog thumbnails skip Calepin cells with hidden results. The notebook s
 
 Two local `compile` or `watch` commands with the same input and temporary directory share a build lock. The second command reports a conflict instead of overwriting a running build. Stop the watcher before compiling the same input. Export can run while watching. A site directory and a file within it are distinct inputs, so avoid building a page individually during a site build.
 
-The execution fingerprint covers labels, engines, code, execution options, configuration, the record schema and images referenced by literal paths in the document. The gallery index still includes other project images. Generating a PNG or SVG beside the document therefore leaves the computation reusable. Calepin checks quoted image paths in the initial set of chunks, including chunks in included files, relative to the execution directory. Run `calepin compile --force` after changing inputs outside the project, paths computed at runtime, or files used only in chunks generated from store values. The expansion manifest carries the completed store, generation, stabilized chunks, writers and an xxHash of the serialized notebook. This detects accidental edits. It is not authentication. The CLI verifies the execution fingerprint, generation, digest and chunk correspondence before reuse. Display-only refreshes update options and routed labels while preserving captured outputs. Unchanged records keep their modification time.
+The execution fingerprint covers labels, engines, code, execution options, configuration, the record schema and images referenced by literal paths in the document. The gallery index still includes other project images. Generating a PNG or SVG beside the document therefore leaves the computation reusable. Calepin checks quoted image paths in the initial set of chunks, including chunks in included files, relative to the execution directory. Run `calepin compile --force` after changing inputs outside the project, paths computed at runtime, or files used only in chunks generated from store values. The expansion manifest carries the completed store, generation, stabilized chunks, writers and an xxHash of the serialized notebook. This detects accidental edits. It is not authentication. The CLI checks the execution fingerprint and the digest before reuse. Display-only refreshes update options and routed labels while preserving captured outputs. Unchanged records keep their modification time.
 
 The CLI writes the record atomically before the wrapper and manifest. An execution failure before publication preserves the previous record. A mismatched generation prevents the wrapper from combining two builds. A failed cache check leads to recomputation on normal compile and an error on export. The query store remains a separate temporary snapshot for dynamic expansion. There is no persistent computation figure tree.
 
@@ -145,7 +136,6 @@ The CLI writes the record atomically before the wrapper and manifest. An executi
 
 - Run `make test` for engine, runtime, cache, website and integration tests.
 - Run `make build` and `uv run calepin/tests/notebooks.py` for official nbformat validation, stale export rejection, inert source, package imports and PDF and HTML rendering.
-- For Q2 interoperability, test the [records-export fixtures](https://github.com/quarto-dev/q2/tree/8bd346a5abb325a5d88a8bdbc95d34610a3152af/crates/quarto-core/tests/fixtures/records-export) as ordinary notebooks. Q2 provenance and cache reuse remain outside the reader.
 
 ### Compare a candidate with 0.0.67
 

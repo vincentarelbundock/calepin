@@ -608,37 +608,24 @@ print("original")
         self.shared.write_text(json.dumps(book))
         self.read("#nb.image(b, 0, index: 1)", "Invalid base64 image")
 
-    def test_q2_and_jupyter_snapshots_are_independent(self):
-        fixture = ROOT / "calepin-reader/tests/quarto.ipynb"
-        nbformat.validate(json.loads(fixture.read_bytes()))
-        shutil.copyfile(fixture, self.shared)
-        notebook = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell("other")])
-        nbformat.write(notebook, self.root / "other.ipynb")
-        self.read("""#let q = nb.open(path("shared.ipynb"))
-#let other = nb.open(path("other.ipynb"))
-#assert.eq(q.dialect, "quarto2")
-#assert.eq(other.dialect, "jupyter")
-#assert.eq(nb.source(other, 0), "other")
-#assert.eq(nb.source(q, "fit"), nb.source(b, (id: "abc")))
-#assert.eq(nb.describe(q, 0).options.echo, false)
-#assert.eq(nb.describe(q, 1).kind, "inline")
-#assert.eq(nb.restore(q, "fit").items.at(1).type, "result")
-#assert.eq(nb.metadata(q, key: 0).quarto_future, "retained")
-#assert.eq(nb.data(q, "fit", index: 1), (1, 2))
-#assert.eq(str(nb.file(q, "assets/data.txt")), "abc")
-#assert(nb.stale(q, "fit", "different"))
-#assert(not nb.stale(q, "fit", nb.source(q, 0)))
-#nb.output(q, 0)
-#nb.output(q, 1)""")
-        self.command("typst", "compile", "--features", "html", "read.typ", "read.html")
-        self.assertIn("*hello*", (self.root / "read.html").read_text())
+    def test_open_notebooks_are_independent(self):
+        v4 = nbformat.v4
+        for name, code in [("shared", "first"), ("other", "second")]:
+            nbformat.write(
+                v4.new_notebook(cells=[v4.new_code_cell(code)]),
+                self.root / f"{name}.ipynb",
+            )
+        self.read("""#let other = nb.open(path("other.ipynb"))
+#assert.eq(b.dialect, "jupyter")
+#assert.eq(nb.source(other, 0), "second")
+#assert.eq(nb.source(b, 0), "first")""")
 
     def test_external_cells_are_data(self):
         v4 = nbformat.v4
         cell = v4.new_code_cell(
             'print("source")',
             id="alpha",
-            metadata={"quarto_label": "fit", "quarto_lang": "python"},
+            metadata={"calepin": {"label": "fit", "engine": "python"}},
             outputs=[
                 v4.new_output("stream", name="stdout", text="output\n"),
                 v4.new_output(
@@ -651,7 +638,10 @@ print("original")
                 ),
             ],
         )
-        book = v4.new_notebook(cells=[v4.new_markdown_cell("skip"), cell])
+        book = v4.new_notebook(
+            cells=[v4.new_markdown_cell("skip"), cell],
+            metadata={"calepin": {"schema": 1, "store": {}}},
+        )
         nbformat.write(book, self.shared)
         self.read("""#assert.eq(nb.list(b).first().position, 1)
 #assert.eq(nb.data(b, (id: "alpha"), index: 1), (1, 2))
@@ -668,7 +658,9 @@ print("original")
         )
         self.read("#nb.output(b, -1)", "Invalid code index")
         self.read('#nb.output(b, "missing")', "Missing notebook label")
-        book.cells.append(v4.new_code_cell(id="beta", metadata={"quarto_label": "fit"}))
+        book.cells.append(
+            v4.new_code_cell(id="beta", metadata={"calepin": {"label": "fit"}})
+        )
         nbformat.write(book, self.shared)
         self.read('#nb.code(b, "fit")', "Ambiguous label")
         self.read('#nb.code(b, (id: "beta"))')

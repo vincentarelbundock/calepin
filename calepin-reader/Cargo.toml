@@ -2,7 +2,8 @@
 name = "calepin-reader"
 version = "0.1.0"
 edition = "2021"
-description = "Read stored Calepin, Quarto 2 and Jupyter outputs without executing code"
+description = "Source of the WebAssembly behind calepin.notebook. Not a separate product."
+publish = false
 license = "MIT"
 repository = "https://github.com/vincentarelbundock/calepin"
 

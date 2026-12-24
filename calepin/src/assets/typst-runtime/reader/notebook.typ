@@ -2,8 +2,8 @@
 #import "media.typ"
 #import "codec.typ": reader
 
-#let _query(book, op, key, ..extra) = json(book.module.query(
-  bytes(json.encode((op: op, key: key, ..extra.named()))),
+#let _query(book, op, key) = json(book.module.query(
+  bytes(json.encode((op: op, key: key))),
 ))
 
 // The transition owns a private snapshot. Ordinary queries never mutate it.
@@ -15,13 +15,10 @@
 
 // Call with path("file.ipynb") for paths relative to the importing document.
 #let open(file) = load(read(file, encoding: none))
-#let file(book, name) = book.module.file(bytes(name))
 #let metadata(book, key: none) = if key == none { _query(book, "metadata", none) } else { _query(book, "cell_metadata", key) }
 #let list(book) = _query(book, "list", none)
-#let restore(book, key) = _query(book, "restore", key)
 #let describe(book, key) = _query(book, "describe", key)
 #let source(book, key) = _query(book, "source", key)
-#let stale(book, key, text) = _query(book, "stale", key, source: text)
 
 // Calepin queries raw.where(block: true) as executable fences. Put inline
 // raw text in an ordinary block so imported code is always inert.
@@ -81,7 +78,7 @@
     } else if kind in ("display_data", "execute_result") {
       let bundle = item.data
       let selected = if mime != auto { mime } else { media.select(bundle, web, preferred: item.metadata.at("calepin_mime", default: none)) }
-      let safe = ("text/plain", "application/json", "text/x-typst", "text/x-quarto-markdown", "text/markdown")
+      let safe = ("text/plain", "application/json", "text/x-typst", "text/markdown")
       if selected == none { selected = safe.find(k => k in bundle) }
       assert(selected != none and (selected in safe or selected in media.formats),
         message: "No static representation for " + repr(key) + ". Available formats " + repr(bundle.keys()))

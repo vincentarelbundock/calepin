@@ -71,8 +71,19 @@ fn managed_typst_items_match_the_notebook_reader() {
             ]
         }]),
     );
-    let book = calepin_reader::Notebook::parse(&std::fs::read(path).unwrap()).unwrap();
-    let expected = book.restore(&json!("fit")).unwrap().unwrap();
+    // Statement order is kept, text loses only its trailing space, structured
+    // JSON is left alone, and a plain-text result reads as printed output.
+    let expected = json!([
+        {"type":"source","text":"x"},
+        {"type":"stream","name":"stdout","text":"  first\nlast"},
+        {"type":"diagnostic","level":"warning","text":"warning"},
+        {"type":"source","text":"y"},
+        {"type":"stream","name":"stdout","text":"ab"},
+        {"type":"display","metadata":{},"data":{"image/svg+xml":SVG,"text/plain":"plot"}},
+        {"type":"display","metadata":{},"data":{"application/json":[1,2]}},
+        {"type":"error","message":"line\noops"},
+        {"type":"error","message":"fallback"}
+    ]);
     let input = dir.path().join("probe.typ");
     std::fs::write(
         &input,
@@ -86,9 +97,10 @@ fn managed_typst_items_match_the_notebook_reader() {
     .unwrap();
     let actual: serde_json::Value =
         serde_json::from_str(&typst_query(dir.path(), &input, "<probe>")).unwrap();
-    for field in ["items", "source", "engine", "label"] {
-        assert_eq!(actual[0]["value"][field], expected[field], "{field}");
-    }
+    let chunk = &actual[0]["value"];
+    assert_eq!(chunk["items"], expected);
+    assert_eq!(chunk["source"], "x\ny");
+    assert_eq!(chunk["engine"], "python");
 }
 
 fn typst_query(root: &Path, input: &Path, selector: &str) -> String {
