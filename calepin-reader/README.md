@@ -1,6 +1,6 @@
 # calepin-reader
 
-Read saved nbformat 4 computations from Calepin, Quarto 2 and Jupyter. The native CLI uses this crate to verify the notebook against its execution plan. The [Typst package](../calepin/src/assets/typst-runtime/reader) and [browser adapter](reader.mjs) both use the same compiled WebAssembly module.
+Read saved nbformat 4 computations from Calepin, Quarto 2 and Jupyter. The native CLI uses this crate to verify the notebook against its execution plan. The [`calepin.notebook` Typst module](../calepin/src/assets/typst-runtime/reader) and [browser adapter](reader.mjs) both use the same compiled WebAssembly module.
 
 ## Browser or worker
 

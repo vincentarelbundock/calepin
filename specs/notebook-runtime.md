@@ -2,7 +2,7 @@
 
 ## Ownership
 
-The native CLI queries a Typst document for executable chunks, runs them, and writes one nbformat 4.5 notebook per document. Typst handles typesetting. A separate reader package consumes saved output from Jupyter, Quarto 2 and Calepin. It works with plain Typst and does not start a kernel.
+The native CLI queries a Typst document for executable chunks, runs them, and writes one nbformat 4.5 notebook per document. Typst handles typesetting. The `notebook` module of the `calepin` Typst package reads saved output from Jupyter, Quarto 2 and Calepin. It works with plain Typst and does not start a kernel.
 
 The original Typst document remains authoritative for prose, themes, computation order and references. The saved notebook contains code cells and outputs. An R and Python document can be viewed in Jupyter, but running it in a single kernel will not reproduce the mixed-engine session.
 
@@ -51,22 +51,22 @@ The destination defaults to `paper.ipynb`. Use the same project root, config, ex
 
 ### Package layout
 
-The [reader directory](../calepin/src/assets/typst-runtime/reader) is both the source shipped by the Rust crate and a standalone Typst package. This arrangement lets a packaged crate build without access to the rest of the repository. The CLI embeds the compiled reader for offline use. It exports `calepin.notebook` from the root and per-document facades.
+The [reader directory](../calepin/src/assets/typst-runtime/reader) holds the only copy of the `notebook` module. It ships with the Rust crate, so a packaged crate builds without access to the rest of the repository. The CLI embeds the compiled reader for offline use. It exports `calepin.notebook` from the root and per-document facades.
 
-The separate [Calepin 0.2.0 package](../packages/calepin/0.2.0) re-exports the reader as `notebook` and preserves the existing static fallback from 0.1.0. The native CLI rewrites Calepin package imports to the bundled runtime as before. Direct imports of the independent ipynb package use Typst's package resolver.
+`calepin` is the only package published to Typst Universe. [Version 0.2.0](../packages/calepin/0.2.0) keeps the static fallback of 0.1.0 and adds the `notebook` module. Its `reader` entry is a symbolic link to the reader directory, so copy the package with `cp -RL` to include the real files. The native CLI rewrites Calepin package imports to the bundled runtime as before.
 
-These are candidate packages. To try the reader locally before publication, run the following from the repository root.
+Version 0.2.0 is not published yet. To try it with plain Typst, run the following from the repository root.
 
 ```sh
-mkdir -p target/typst-packages/local/ipynb/0.1.0
-cp -R calepin/src/assets/typst-runtime/reader/. target/typst-packages/local/ipynb/0.1.0/
+mkdir -p target/typst-packages/local/calepin
+cp -RL packages/calepin/0.2.0 target/typst-packages/local/calepin/
 typst compile --package-path target/typst-packages report.typ
 ```
 
 Place `analysis.ipynb` next to `report.typ` and use the local namespace.
 
 ```typst
-#import "@local/ipynb:0.1.0" as nb
+#import "@local/calepin:0.2.0": notebook as nb
 #let analysis = nb.open(path("analysis.ipynb"))
 #nb.code(analysis, 0)
 #nb.output(analysis, 0)

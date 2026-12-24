@@ -1,9 +1,9 @@
-# ipynb
+# `calepin.notebook`
 
-Read a saved Jupyter notebook or a Quarto 2 or Calepin execution record with Typst 0.15 or later. No kernel or Calepin installation is required. Run the notebook in its original environment and save its outputs before importing it.
+Read a saved Jupyter notebook or a Quarto 2 or Calepin execution record with Typst 0.15 or later. The module is part of the `calepin` Typst package and of the runtime that the Calepin CLI writes. No kernel or Calepin installation is required. Run the notebook in its original environment and save its outputs before importing it.
 
 ```typst
-#import "@preview/ipynb:0.1.0" as nb
+#import "@preview/calepin:0.2.0": notebook as nb
 
 #let book = nb.open(path("analysis.ipynb"))
 #nb.code(book, 0)

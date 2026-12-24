@@ -1,4 +1,4 @@
-"""End-to-end tests for the CLI and standalone package. Run after cargo build."""
+"""End-to-end tests for the CLI and calepin Typst package. Run after cargo build."""
 
 # /// script
 # dependencies = ["nbformat>=5.10", "matplotlib", "ipykernel"]
@@ -19,9 +19,9 @@ import nbformat
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "target/debug/calepin"
-READER = ROOT / "calepin/src/assets/typst-runtime/reader"
 IMPORT = (
-    '#import "@preview/ipynb:0.1.0" as nb\n#let b = nb.load(json("shared.ipynb"))\n'
+    '#import "@preview/calepin:0.2.0": notebook as nb\n'
+    '#let b = nb.load(json("shared.ipynb"))\n'
 )
 
 
@@ -34,7 +34,6 @@ class NotebookTests(unittest.TestCase):
         self.shared = self.root / "shared.ipynb"
         self.packages = self.root / "packages"
         for name, source in [
-            ("ipynb/0.1.0", READER),
             ("calepin/0.1.0", ROOT / "packages/calepin/0.1.0"),
             ("calepin/0.2.0", ROOT / "packages/calepin/0.2.0"),
         ]:

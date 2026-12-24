@@ -5,7 +5,7 @@ The embedded Typst runtime is copied to `.calepin/runtime/`, with a generated
 must explicitly import the modules they depend on; sibling imports in the facade
 do not share scope across modules.
 
-The `reader/` package reads standalone notebooks and supplies shared MIME selection
+The `reader/` directory holds `calepin.notebook`, which reads saved notebooks and supplies shared MIME selection
 and binary decoding. The CLI bundles the shared Rust reader as WASM alongside the Typst modules.
 
 1. Generated syntax theme prelude

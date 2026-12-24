@@ -111,7 +111,7 @@ jobs:
       - name: make test
         run: make test
 
-      - name: Check notebook export and standalone Typst package
+      - name: Check notebook export and the calepin Typst package
         run: python calepin/tests/notebooks.py
 
       - name: Compare rendered output and exercise upgrades and rollback
