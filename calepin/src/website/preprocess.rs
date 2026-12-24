@@ -181,6 +181,8 @@ pub(super) fn preprocess_documents(
                 config_overrides: options.config_overrides.to_vec(),
                 force: options.force,
                 output: options.out_dir.map(Path::to_path_buf),
+                entries: None,
+                lock: false,
             })
             .with_context(|| format!("failed to scan {}", input.display()))?;
             let work = if preprocess_plan_cache_hit(&mut plan)? {

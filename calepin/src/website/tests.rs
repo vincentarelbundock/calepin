@@ -164,6 +164,7 @@ fn website_build_result_canonicalizes_config_theme_dir() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -212,6 +213,7 @@ fn website_build_records_typst_dependencies_for_each_page() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     };
     let result = build_site(options.clone()).unwrap();
 
@@ -272,6 +274,7 @@ theme = "calepin"
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -323,6 +326,7 @@ fn website_build_result_normalizes_created_output_dir_inside_source() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -370,6 +374,7 @@ fn watcher_ignores_every_pages_index_the_build_writes_under_a_custom_asset_dir()
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -481,6 +486,7 @@ fn website_config_output_dir_sets_default_build_directory() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -522,6 +528,7 @@ fn website_cli_output_overrides_config_output_dir() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -1386,6 +1393,7 @@ exclude = ["lib/**"]
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -1422,6 +1430,7 @@ fn build_site_with_source_publishing(publish: bool) -> (tempfile::TempDir, PathB
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -1485,6 +1494,7 @@ fn disabling_source_publishing_removes_previously_copied_sources() {
         clean: false,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -2836,6 +2846,7 @@ fn shared_theme_init_script_is_inlined() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -5067,6 +5078,7 @@ fn fallback_page_renders_links_and_assets_from_the_site_root() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 

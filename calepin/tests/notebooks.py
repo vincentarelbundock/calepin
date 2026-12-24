@@ -4,6 +4,7 @@
 # dependencies = ["nbformat>=5.10", "matplotlib", "ipykernel"]
 # ///
 import base64
+import contextlib
 import json
 import os
 import shutil
@@ -465,7 +466,7 @@ failed_computation()
 """)
         self.command(CLI, "compile", "paper.typ", error="failed_computation")
 
-    @unittest.skipUnless(os.name == "posix", "watch shutdown uses SIGINT")
+    @unittest.skipUnless(os.name == "posix", "watch shutdown uses SIGTERM")
     def test_export_preserves_live_watch(self):
         source = self.root / "paper.typ"
         source.write_text("""#import "/.calepin/calepin.typ" as calepin
@@ -475,47 +476,65 @@ print(x)
 ```]
 """)
 
-        def wait_for(check):
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline:
-                self.assertIsNone(proc.poll())
-                if check():
-                    return
-                time.sleep(0.1)
-            self.fail("watch did not produce expected output")
+        pdf = self.root / "paper.pdf"
 
+        def entries(pattern="*.typ"):
+            return {
+                p.name: p.read_bytes()
+                for p in self.root.glob(".calepin-entry." + pattern)
+            }
+
+        with self.background("watch", "paper.typ") as wait_for:
+            wait_for(pdf.exists)
+            before = entries()
+            self.assertTrue(any(name.endswith(".wrapper.typ") for name in before))
+            self.command(CLI, "export", "paper.typ")
+            self.command(CLI, "export", "paper.typ", error="--force")
+            self.command(CLI, "compile", "paper.typ", "other.pdf")
+            self.command(CLI, "compile", "paper.typ", "--format", "script")
+            self.assertEqual(entries(), before)
+            source.write_text(source.read_text().replace("42", "43"))
+
+            def updated():
+                # Typst may be halfway through writing the PDF.
+                text = subprocess.run(["pdftotext", pdf, "-"], capture_output=True)
+                return b"43" in text.stdout
+
+            wait_for(updated)
+        self.assertEqual(entries("*"), {})
+        # An editor restarts the watcher without waiting for the old one.
+        with self.background("watch", "--eval-only", "paper.typ"):
+            with self.background("watch", "--eval-only", "paper.typ") as wait_for:
+                source.write_text(source.read_text().replace("43", "44"))
+                wait_for(lambda: b"44" in self.record.read_bytes())
+
+    @contextlib.contextmanager
+    def background(self, *args, stop=signal.SIGTERM):
         with subprocess.Popen(
-            [CLI, "watch", "paper.typ"],
+            [CLI, *args],
             cwd=self.root,
+            start_new_session=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         ) as proc:
+
+            def wait_for(check):
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    self.assertIsNone(proc.poll(), "the process stopped early")
+                    if check():
+                        return
+                    time.sleep(0.1)
+                self.fail("the process did not produce the expected result")
+
             try:
-                pdf = self.root / "paper.pdf"
-                wait_for(pdf.exists)
-
-                def entries():
-                    return {
-                        p.name: p.read_bytes()
-                        for p in self.root.glob(".calepin-entry.*")
-                    }
-
-                before = entries()
-                self.assertIn(".calepin-entry.paper.wrapper.typ", before)
-                self.command(CLI, "export", "paper.typ")
-                self.assertEqual(entries(), before)
-                self.command(CLI, "export", "paper.typ", error="--force")
-                self.assertEqual(entries(), before)
-                source.write_text(source.read_text().replace("42", "43"))
-                wait_for(lambda: "43" in self.command("pdftotext", pdf, "-"))
+                yield wait_for
+                if stop == signal.SIGTERM:
+                    proc.send_signal(stop)
+                    proc.wait(timeout=10)
             finally:
                 if proc.poll() is None:
-                    proc.send_signal(signal.SIGINT)
-                    try:
-                        proc.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        raise
+                    os.killpg(proc.pid, signal.SIGKILL)
 
     def test_kernel_display_state_reaches_pdf_and_export(self):
         source = self.root / "paper.typ"
@@ -593,25 +612,8 @@ print("original")
                 'import time, pathlib\npathlib.Path("started").touch()\ntime.sleep(60)',
             )
         )
-        with subprocess.Popen(
-            [CLI, "compile", "paper.typ"],
-            cwd=self.root,
-            start_new_session=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ) as proc:
-            try:
-                deadline = time.monotonic() + 20
-                while not (self.root / "started").exists():
-                    self.assertIsNone(proc.poll())
-                    self.assertLess(time.monotonic(), deadline)
-                    time.sleep(0.05)
-                self.command(
-                    CLI, "compile", "./paper.typ", error="another compile or watch"
-                )
-            finally:
-                if proc.poll() is None:
-                    os.killpg(proc.pid, signal.SIGKILL)
+        with self.background("compile", "paper.typ", stop=signal.SIGKILL) as wait_for:
+            wait_for((self.root / "started").exists)
         self.assertEqual(self.record.read_bytes(), previous)
         self.command(CLI, "export", "paper.typ", error="stale")
         source.write_text(
@@ -619,6 +621,46 @@ print("original")
         )
         self.command(CLI, "compile", "paper.typ")
         self.assertIn("recovered", self.command("pdftotext", "paper.pdf", "-"))
+        self.assertEqual(list(self.root.glob(".calepin-entry.*")), [])
+
+    def test_overlapping_compiles_run_the_code_once(self):
+        (
+            self.root / "paper.typ"
+        ).write_text("""#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("python")[```
+import time
+_ = open("runs", "a").write("x")
+time.sleep(2)
+print("finished")
+```]
+""")
+        runs = self.root / "runs"
+        with self.background("compile", "paper.typ") as wait_for:
+            wait_for(runs.exists)
+            self.command(CLI, "compile", "paper.typ", "second.pdf")
+            self.assertIn("waiting for another build", self.stderr)
+        self.assertEqual(runs.read_text(), "x")
+        self.assertIn("finished", self.command("pdftotext", "second.pdf", "-"))
+
+    def test_killed_export_leaves_nothing_after_the_next_run(self):
+        (self.root / "paper.typ").write_text("Hello\n")
+        self.command(CLI, "compile", "paper.typ")
+        # A typst that never answers keeps the export alive until it is killed.
+        slow = self.root / "slow-typst"
+        slow.write_text(
+            '#!/bin/sh\n[ "$1" = --version ] && exec typst --version\n'
+            "touch started\nexec sleep 60\n"
+        )
+        slow.chmod(0o755)
+        (self.root / "slow.toml").write_text('[executables]\ntypst = "./slow-typst"\n')
+        entries = lambda: list(self.root.glob(".calepin-entry.*"))
+        with self.background(
+            "export", "paper.typ", "--config", "slow.toml", stop=signal.SIGKILL
+        ) as wait_for:
+            wait_for((self.root / "started").exists)
+        self.assertNotEqual(entries(), [])
+        self.command(CLI, "compile", "paper.typ")
+        self.assertEqual(entries(), [])
 
     def test_hidden_outputs_do_not_become_automatic_thumbnails(self):
         cell = nbformat.v4.new_code_cell()

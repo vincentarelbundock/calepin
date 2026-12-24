@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -27,6 +28,7 @@ use crate::typst::results::{
 use crate::typst::runtime::{
     write_notebook_binding, write_runtime_with_syntax_theme, write_runtime_with_syntax_theme_in_dir,
 };
+use crate::typst::session::{sweep_abandoned_entries, BuildLock, PrivateEntries};
 use crate::typst::source_rewrite::write_staged_source;
 use crate::typst::sync::write_page_sync;
 use crate::typst::version::assert_supported_typst;
@@ -73,6 +75,11 @@ pub struct PreprocessOptions {
     /// What this run will render: a file or page template, or a site's output
     /// directory. Images found there are not inputs to the chunks.
     pub output: Option<PathBuf>,
+    /// Generated files of this process only, when it runs beside other builds.
+    pub entries: Option<Arc<PrivateEntries>>,
+    /// Wait for other builds of this document, and hold them off until the
+    /// output is dropped. A website build holds one lock for all its pages.
+    pub lock: bool,
 }
 
 #[derive(Debug)]
@@ -82,6 +89,7 @@ pub struct PreprocessOutput {
     pub theme: crate::theme::ThemeSelection,
     /// Completed document store, reused by the HTML theme step.
     pub store: serde_json::Value,
+    pub lock: Option<BuildLock>,
 }
 
 #[derive(Debug)]
@@ -115,6 +123,9 @@ pub struct PreprocessPlan {
     output: Option<PathBuf>,
     /// Set once the saved results are known to match this plan.
     cached: Option<ValidatedSnapshot>,
+    /// Keeps the entry files in place for as long as the plan uses them.
+    _entries: Option<Arc<PrivateEntries>>,
+    lock: Option<BuildLock>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -190,54 +201,18 @@ pub fn refresh_cached_preprocess_output(mut plan: PreprocessPlan) -> Result<Prep
         executables: plan.executables,
         theme: plan.theme,
         store: plan.store,
+        lock: plan.lock,
     })
 }
 
 pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessPlan> {
-    let layout = resolve_layout(&options.input, options.root.as_deref())?;
-    prepare_plan(options, layout, None)
+    prepare_plan(options, false)
 }
 
-// Query wrappers must live beside the source so relative imports keep working.
-// A private query store reserves a unique stem for each concurrent export.
-struct ExportScratch {
-    store: tempfile::TempPath,
-    layout: LayoutPaths,
-    keep_entries: bool,
-}
-
-impl Drop for ExportScratch {
-    fn drop(&mut self) {
-        if !self.keep_entries {
-            for name in ["source.typ", "query-wrapper.typ"] {
-                let _ = fs::remove_file(self.layout.entry_path(name));
-            }
-        }
-    }
-}
-
-pub fn export_snapshot(
-    options: PreprocessOptions,
-    keep_entries: bool,
-    target: &Path,
-) -> Result<Vec<u8>> {
-    let mut layout = resolve_layout(&options.input, options.root.as_deref())?;
-    let store = tempfile::Builder::new()
-        .prefix(crate::typst::paths::ENTRY_FILE_PREFIX)
-        .suffix(".query-store.json")
-        .tempfile_in(&layout.work_dir)?
-        .into_temp_path();
-    layout.entry_stem = store
-        .file_name()
-        .context("invalid query store path")?
-        .to_string_lossy()
-        .into_owned();
-    let scratch = ExportScratch {
-        store,
-        layout,
-        keep_entries,
-    };
-    let mut plan = prepare_plan(options, scratch.layout.clone(), Some(&scratch))?;
+/// The saved results as a notebook to share. Nothing runs, and the files of
+/// other processes stay as they are.
+pub fn export_snapshot(options: PreprocessOptions, target: &Path) -> Result<Vec<u8>> {
+    let mut plan = prepare_plan(options, true)?;
     if let Ok(destination) = target.canonicalize() {
         anyhow::ensure!(
             destination != plan.layout.results_path.canonicalize()?,
@@ -252,11 +227,8 @@ pub fn export_snapshot(
 const STALE_EXPORT: &str =
     "missing, modified or stale notebook. Run `calepin compile` with the same options first";
 
-fn prepare_plan(
-    options: PreprocessOptions,
-    initial_layout: LayoutPaths,
-    export: Option<&ExportScratch>,
-) -> Result<PreprocessPlan> {
+fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPlan> {
+    let initial_layout = resolve_layout(&options.input, options.root.as_deref())?;
     let config = CalepinConfig::load_with_overrides(
         &initial_layout.root,
         options.config.as_deref(),
@@ -289,20 +261,30 @@ fn prepare_plan(
     } else {
         resolve_layout_in_dir(&options.input, options.root.as_deref(), asset_dir)?
     };
-    if let Some(scratch) = export {
+    if let Some(entries) = &options.entries {
+        layout.entry_stem = entries.stem().to_string();
+    }
+    let lock = if options.lock {
+        BuildLock::acquire(&layout.artifact_dir, &layout.input_rel)?
+    } else {
+        None
+    };
+    if options.lock || options.entries.is_some() {
+        sweep_abandoned_entries(&layout.work_dir);
+    }
+    if export {
         anyhow::ensure!(layout.results_path.is_file(), STALE_EXPORT);
-        layout.entry_stem.clone_from(&scratch.layout.entry_stem);
     } else if asset_dir == Path::new(CALEPIN_DIR) {
         write_runtime_with_syntax_theme(&layout.root, &html_syntax_theme)?;
     } else {
         write_runtime_with_syntax_theme_in_dir(&layout.root, asset_dir, &html_syntax_theme)?;
     }
     let runtime_import = format!("/{}/calepin.typ", slash_path(asset_dir));
-    if export.is_none() {
+    if options.entries.is_none() {
         crate::typst::paths::sweep_stale_entry_files(&layout);
     }
     let staged_input = write_staged_source(&layout, &runtime_import)?;
-    let image_meta = if export.is_some() {
+    let image_meta = if export {
         image_meta::current_image_meta(&layout)?
     } else {
         write_image_meta(&layout)?
@@ -331,10 +313,10 @@ fn prepare_plan(
         &external_store,
     )?;
     let results_input = artifact_reference(&layout.root, &layout.results_path)?;
-    let query_store_path = export.map_or_else(
-        || layout.artifact_path("query-store.json"),
-        |scratch| scratch.store.to_path_buf(),
-    );
+    let query_store_path = match &options.entries {
+        Some(entries) => entries.query_store(),
+        None => layout.artifact_path("query-store.json"),
+    };
     ensure_parent(&query_store_path)?;
     write_if_changed(&query_store_path, serde_json::to_vec(&external_store)?)?;
     let store_input = artifact_reference(&layout.root, &query_store_path)?;
@@ -370,7 +352,7 @@ fn prepare_plan(
             ));
         }
     }
-    if export.is_none() {
+    if !export {
         write_page_meta(&layout, metadata.page_meta.as_ref())?;
     }
     let setup_config = parse_setup_config(&metadata.setup_json)?;
@@ -464,6 +446,8 @@ fn prepare_plan(
         image_meta,
         output: options.output,
         cached: None,
+        _entries: options.entries,
+        lock,
     })
 }
 
@@ -1115,6 +1099,7 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         executables: plan.executables,
         theme: plan.theme,
         store: serde_json::Value::Object(completed_store),
+        lock: plan.lock,
     })
 }
 
@@ -1505,6 +1490,8 @@ mod tests {
             config_overrides: Vec::new(),
             force: false,
             output: None,
+            entries: None,
+            lock: false,
         })
         .unwrap();
 
@@ -1542,6 +1529,8 @@ mod tests {
             config_overrides: vec!["theme=academic".to_string()],
             force: false,
             output: None,
+            entries: None,
+            lock: false,
         })
         .unwrap();
 
@@ -1580,6 +1569,8 @@ mod tests {
             config_overrides: Vec::new(),
             force: false,
             output: None,
+            entries: None,
+            lock: false,
         })
         .unwrap();
 
@@ -1864,6 +1855,8 @@ mod tests {
             image_meta: ImageMetaDocument::default(),
             output: None,
             cached: None,
+            _entries: None,
+            lock: None,
         }
     }
 

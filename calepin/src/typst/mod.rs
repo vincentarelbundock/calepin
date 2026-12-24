@@ -16,6 +16,7 @@ mod results;
 mod run;
 mod runtime;
 mod script;
+pub(crate) mod session;
 mod source_rewrite;
 mod store;
 mod sync;

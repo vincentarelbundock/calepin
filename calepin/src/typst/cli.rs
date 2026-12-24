@@ -15,6 +15,7 @@ use crate::typst::compile::{
 use crate::typst::preprocess::{preprocess_cached, PreprocessOptions};
 use crate::typst::runtime::publish_active_binding;
 use crate::typst::script::extract_scripts;
+use crate::typst::session::PrivateEntries;
 
 const NEW_FILE_TEMPLATE: &str = include_str!("../assets/scaffolds/notebook/notebook.typ");
 
@@ -98,42 +99,11 @@ fn write_notebook_scaffold(path: &Path, force: bool) -> Result<()> {
         .with_context(|| format!("failed to write {}", path.display()))
 }
 
-// Entry files live beside the input, even when two invocations use
-// different output or asset directories. Hold the lock through rendering
-// and cleanup. Export uses private entry files and can run during watch.
-fn lock_build(input: &Path) -> Result<fs::File> {
-    use sha2::{Digest, Sha256};
-
-    let path = input
-        .canonicalize()
-        .with_context(|| format!("failed to resolve input `{}`", input.display()))?;
-    let key = Sha256::digest(path.as_os_str().as_encoded_bytes());
-    let lock_path = std::env::temp_dir().join(format!("calepin-{key:x}.lock"));
-    // Keep the empty file so competing processes always lock the same inode.
-    // The OS releases the lock even if the writer is killed.
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&lock_path)
-        .with_context(|| format!("failed to open build lock for {}", input.display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
-            "another compile or watch is active for `{}`; stop it or retry when it finishes",
-            input.display()
-        ),
-        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
-    }
-}
-
 pub fn handle_watch(mut args: WatchArgs) -> Result<()> {
     set_quiet(args.common.quiet);
     set_strict(args.common.strict);
     validate_eval_only_watch_flags(&args)?;
     if args.input.is_dir() {
-        let _build = lock_build(&args.input)?;
         return crate::website::watch_from_watch_args(args);
     }
 
@@ -143,7 +113,6 @@ pub fn handle_watch(mut args: WatchArgs) -> Result<()> {
     validate_single_file_watch_flags(&args, is_html)?;
     apply_html_watch_typst_args(&mut args, is_html);
 
-    let _build = lock_build(&args.input)?;
     crate::typst::watch::run_watch(args)
 }
 
@@ -401,6 +370,8 @@ fn single_document(
         config_overrides: common.sets,
         force,
         output: None,
+        entries: None,
+        lock: true,
     }
 }
 
@@ -416,11 +387,12 @@ pub fn handle_export(args: crate::cli::ExportArgs) -> Result<()> {
         "export expects a .typ input and an .ipynb output"
     );
     let keep = args.common.keep_intermediates;
-    let bytes = super::preprocess::export_snapshot(
-        single_document(args.input, args.common, false),
-        keep,
-        &target,
-    )?;
+    let options = PreprocessOptions {
+        entries: Some(PrivateEntries::create(&args.input, keep)?),
+        lock: false,
+        ..single_document(args.input, args.common, false)
+    };
+    let bytes = super::preprocess::export_snapshot(options, &target)?;
     super::io::ensure_parent(&target)?;
     let parent = target
         .parent()
@@ -452,7 +424,6 @@ pub fn handle_export(args: crate::cli::ExportArgs) -> Result<()> {
 }
 
 pub fn handle_compile(args: CompileArgs) -> Result<()> {
-    let _build = lock_build(&args.input)?;
     set_quiet(args.common.quiet);
     set_strict(args.common.strict);
     if args.format == Some(crate::cli::CompileFormat::Script) {
