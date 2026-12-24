@@ -89,14 +89,12 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --manifest-path calepin/Cargo.toml -- -D warnings
 
-      - name: Check shared notebook reader and browser adapter
+      - name: Check the notebook reader
         run: |
           cargo fmt -p calepin-reader -- --check
           cargo clippy -p calepin-reader --all-targets -- -D warnings
           cargo clippy -p calepin-reader --target wasm32-unknown-unknown -- -D warnings
-          node calepin-reader/tests/browser.mjs
           make reader-wasm
-          node calepin-reader/tests/browser.mjs
 
       - name: Build the last JSON writer for migration tests
         run: |

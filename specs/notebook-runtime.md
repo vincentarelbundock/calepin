@@ -78,7 +78,7 @@ See the [reader reference](../calepin/src/assets/typst-runtime/reader/README.md)
 
 When rendering its own results, Calepin uses Typst’s native JSON reader and indexes cells by label. Generation checks, store lookups and source previews share that index. The runtime reconstructs presentation items only for outputs it renders, including results requested elsewhere with `calepin.results`. Hidden outputs stay in the notebook. This avoids retaining another copy of the full notebook in WebAssembly during watch updates.
 
-The [Rust crate](../calepin-reader) supplies the native cache reader and one WebAssembly binary shared by Typst and browser consumers. The plugin indexes each notebook once and returns descriptors, individual outputs, restored chunks and image bytes on demand. Typst owns layout and rendering. The JavaScript adapter uses one instance per notebook. Neither adapter needs to run user code.
+The [Rust crate](../calepin-reader) supplies the native cache reader and the WebAssembly binary behind `calepin.notebook`. The plugin indexes each notebook once and returns descriptors, individual outputs, restored chunks and image bytes on demand. Typst owns layout and rendering. It never runs user code.
 
 | Normalized field | Calepin schema 1 | Quarto 2 record version 1 |
 |---|---|---|
@@ -145,7 +145,6 @@ The CLI writes the record atomically before the wrapper and manifest. An executi
 
 - Run `make test` for engine, runtime, cache, website and integration tests.
 - Run `make build` and `uv run calepin/tests/notebooks.py` for official nbformat validation, stale export rejection, inert source, package imports and PDF and HTML rendering.
-- Run `uv run sandbox/embedded/run.py 10 7` for a 40-figure comparison with file-backed images. The [benchmark](../sandbox/embedded/README.md) checks PDF pixels and HTML payloads. Timings cover fresh Typst processes, independent of engine execution.
 - For Q2 interoperability, test the [records-export fixtures](https://github.com/quarto-dev/q2/tree/8bd346a5abb325a5d88a8bdbc95d34610a3152af/crates/quarto-core/tests/fixtures/records-export) as ordinary notebooks. Q2 provenance and cache reuse remain outside the reader.
 
 ### Compare a candidate with 0.0.67

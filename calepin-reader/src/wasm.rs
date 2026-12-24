@@ -1,4 +1,4 @@
-//! Both Typst and the browser adapter use the same byte protocol. Only init
+//! Typst calls these functions with plain bytes. Only init
 //! writes to memory retained between calls. Typst invokes it via transition.
 use super::*;
 use std::cell::RefCell;

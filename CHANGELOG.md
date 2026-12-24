@@ -9,7 +9,7 @@
 - Automatic blog thumbnails now skip hidden results.
 - Keep Jupyter display updates in the same chunk as the original display.
 - Use `calepin export` to share saved results (it tells you when the notebook contains hidden code, hidden results or stored values) and `calepin.notebook` to read them in another document.
-- Read saved Jupyter, Quarto 2, and Calepin outputs in Typst or a browser without running the code.
+- Read saved Jupyter, Quarto 2, and Calepin outputs in Typst without running the code.
 
 ## 0.0.67
 
