@@ -65,6 +65,10 @@ Each part is one of:
 - `_PLOT:` (a temporary figure path from a native engine)
 - `_RICH:` (a Jupyter MIME bundle with metadata and execution count, or a structured kernel error)
 
+The Jupyter bridge can also answer with the single line `_CROSS_CELL_DISPLAY`
+and no parts. The chunk tried to update a display that belongs to an earlier
+chunk, whose outputs are already final, so the build stops.
+
 ## Ordering within a chunk
 
 A chunk is evaluated one top-level statement at a time (R: one parsed

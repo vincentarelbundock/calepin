@@ -681,9 +681,17 @@ fn normalize_engine_results(
                 // Match the native engines: a table chunk must not capture plots.
                 if chunk.label.starts_with("tbl-") {
                     data.retain(|mime, _| !mime.starts_with("image/") && mime != "application/pdf");
-                    if data.is_empty() {
-                        continue;
-                    }
+                }
+                let before = data.len();
+                data.retain(|mime, value| is_readable_image(mime, value));
+                if data.len() < before {
+                    items.push(ResultItem::diagnostic(
+                        DiagnosticLevel::Warning,
+                        "The kernel sent an empty or invalid image.",
+                    ));
+                }
+                if data.is_empty() {
+                    continue;
                 }
                 if let Some(Value::String(text)) = data.get_mut("text/plain") {
                     *text = terminal_text(std::mem::take(text));
@@ -724,6 +732,23 @@ fn normalize_engine_results(
         }
     }
     Ok(items)
+}
+
+/// False for an image that Typst could not show. Saving one would make every
+/// later render of the document fail.
+fn is_readable_image(mime: &str, value: &Value) -> bool {
+    let encoded = match mime {
+        "image/svg+xml" => false,
+        "image/png" | "image/jpeg" | "application/pdf" => true,
+        _ => return true,
+    };
+    let Some(text) = value.as_str().filter(|text| !text.trim().is_empty()) else {
+        return false;
+    };
+    !encoded || {
+        let compact: String = text.split_ascii_whitespace().collect();
+        STANDARD.decode(compact).is_ok()
+    }
 }
 
 fn validate_plot_artifact_format(path: &Path, figure: &FigureSpec, label: &str) -> Result<()> {

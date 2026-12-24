@@ -187,33 +187,41 @@ def _execute(kc, code, sentinel, timeout):
                 parts.append(f"{sentinel}_{tag}:{text}")
 
         elif mtype in ("execute_result", "display_data", "update_display_data"):
-            display_id = content.get("transient", {}).get("display_id")
-            if display_id and display_id in published:
+            # Kernels may send null for any of these fields.
+            data = content.get("data") or {}
+            metadata = content.get("metadata") or {}
+            display_id = (content.get("transient") or {}).get("display_id")
+            if mtype == "update_display_data" and display_id in published - displays.keys():
                 # Earlier cells are already owned by Rust. Never silently
                 # publish an obsolete value, even with error: true.
                 return sentinel + "_CROSS_CELL_DISPLAY"
             for index in displays.get(display_id, ()):
-                parts[index]["data"] = content["data"]
-                parts[index]["metadata"] = content.get("metadata", {})
+                parts[index]["data"] = data
+                parts[index]["metadata"] = metadata
             if mtype == "update_display_data":
                 continue
             if display_id:
                 displays.setdefault(display_id, []).append(len(parts))
-            bundle = dict(output_type=mtype, data=content["data"], metadata=content.get("metadata", {}),
-                          execution_count=content.get("execution_count"))
-            parts.append(bundle)
+            parts.append(dict(output_type=mtype, data=data, metadata=metadata,
+                              execution_count=content.get("execution_count")))
 
         elif mtype == "error":
-            error = dict(output_type="error", ename=content.get("ename", "Error"),
-                         evalue=content.get("evalue", ""), traceback=content.get("traceback", []))
-            parts.append(f"{sentinel}_RICH:" + json.dumps(error, ensure_ascii=False))
+            trace = content.get("traceback") or []
+            if not trace and not content.get("ename"):
+                # Shell kernels report the exit status of the last command
+                # this way. `grep` finding nothing is not a failed chunk.
+                continue
+            parts.append(dict(output_type="error", ename=str(content.get("ename") or "Error"),
+                              evalue=str(content.get("evalue") or ""),
+                              traceback=[trace] if isinstance(trace, str) else [str(line) for line in trace]))
 
         elif mtype == "status" and content.get("execution_state") == "idle":
             break
 
     published.update(displays)
     return ("\n" + sep + "\n").join(
-        f"{sentinel}_RICH:" + json.dumps(part, ensure_ascii=False)
+        # ASCII only: a pipe on Windows may not accept anything else.
+        f"{sentinel}_RICH:" + json.dumps(part)
         if isinstance(part, dict) else part for part in parts
     )
 
@@ -533,6 +541,10 @@ clear_output(wait=True)"#,
         let cleared = capture("display('removed')\nclear_output()").unwrap();
         assert!(!cleared.contains("_RICH:"), "{cleared}");
 
+        // Reusing an identifier starts a new display. It is not an update.
+        let reused = capture("h = display('again', display_id=h.display_id)").unwrap();
+        assert!(reused.contains("again"), "{reused}");
+        capture("1").unwrap();
         let error = capture("h.update('later')").unwrap_err();
         assert!(error.to_string().contains("display updates across chunks"));
     }

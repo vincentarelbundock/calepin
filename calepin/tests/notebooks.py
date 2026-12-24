@@ -454,6 +454,40 @@ print(42)
         ]
         self.assertEqual(output[0]["text"], "42\n")
 
+    def test_unusual_kernel_messages_do_not_stop_the_build(self):
+        chunks = [
+            # What a shell kernel sends after `grep` finds nothing.
+            'send("error", ename="", evalue="1", traceback=[])\nprint("after status")',
+            'send("display_data", data={"text/plain": "no metadata"}, metadata=None)',
+            'send("display_data", data={"image/png": "", "text/plain": "empty png"}, metadata={})',
+            'send("display_data", data={"image/png": "@@"}, metadata={})\nprint("bad png")',
+            'display("first use", display_id="same")',
+            'display("second use", display_id="same")',
+        ]
+        setup = """from IPython.display import display
+def send(kind, **content):
+    kernel = get_ipython().kernel
+    kernel.send_response(kernel.iopub_socket, kind, content)"""
+        (self.root / "paper.typ").write_text(
+            '#import "/.calepin/calepin.typ" as calepin\n'
+            + "\n".join(
+                f'#calepin.chunk("python3", echo: false)[```\n{code}\n```]'
+                for code in [setup, *chunks]
+            )
+        )
+        self.command(CLI, "compile", "paper.typ")
+        text = self.command("pdftotext", "paper.pdf", "-")
+        for expected in [
+            "after status",
+            "no metadata",
+            "empty png",
+            "bad png",
+            "empty or invalid image",
+            "first use",
+            "second use",
+        ]:
+            self.assertIn(expected, text)
+
     def test_kernel_failure_reports_traceback(self):
         (
             self.root / "paper.typ"
