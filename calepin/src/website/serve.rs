@@ -636,11 +636,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join(".calepin")).unwrap();
         fs::write(dir.path().join(".calepin/config.toml"), "secret").unwrap();
-        let urls = ["/.calepin/config.toml", "/results.ipynb"].into_iter();
-        fs::write(dir.path().join("results.ipynb"), "secret").unwrap();
+        let urls = ["/.calepin/config.toml", "/_custom/page/results.ipynb"].into_iter();
+        let artifacts = dir.path().join("_custom/page");
+        fs::create_dir_all(&artifacts).unwrap();
+        fs::write(artifacts.join("image-meta.json"), "{}").unwrap();
+        fs::write(artifacts.join("results.ipynb"), "secret").unwrap();
         #[cfg(unix)]
         let urls = {
-            std::os::unix::fs::symlink("results.ipynb", dir.path().join("404.html")).unwrap();
+            std::os::unix::fs::symlink("_custom/page/results.ipynb", dir.path().join("404.html"))
+                .unwrap();
             urls.chain(["/404.html", "/missing"])
         };
         for url in urls {

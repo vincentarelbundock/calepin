@@ -41,14 +41,30 @@ pub fn is_sensitive_served_path(root: &Path, path: &Path) -> bool {
     let Ok(rel) = path.strip_prefix(root) else {
         return true;
     };
-    rel.components()
-        .any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."))
-        // The manifest is written last and may be missing during publication.
-        // Standalone site servers need this guard even without a loaded config.
-        || rel.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
-            ["results.ipynb", "results.json", "results.legacy.json", "expansion.json", "query-store.json"]
-                .iter().any(|reserved|name.eq_ignore_ascii_case(reserved))
-        })
+    // The one file under `.calepin` that published pages link to.
+    if rel == Path::new(".calepin/favicon.svg") {
+        return false;
+    }
+    let hidden = rel
+        .components()
+        .any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."));
+    // An `asset-dir` setting can put records in a directory that is not hidden,
+    // and `calepin serve` does not know about it. Every such directory has an
+    // image index, which is written before any results.
+    hidden || is_computation_record(rel) && path.with_file_name("image-meta.json").exists()
+}
+
+fn is_computation_record(path: &Path) -> bool {
+    const RECORDS: &[&str] = &[
+        "results.ipynb",
+        "results.json",
+        "results.legacy.json",
+        "expansion.json",
+        "query-store.json",
+    ];
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| RECORDS.iter().any(|r| name.eq_ignore_ascii_case(r)))
 }
 
 pub fn request_relative_path(
@@ -357,7 +373,12 @@ mod tests {
 
     #[test]
     fn is_sensitive_served_path_blocks_computation_records() {
-        let root = Path::new("/project");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for folder in ["_custom/chapter", "data"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        fs::write(root.join("_custom/chapter/image-meta.json"), "{}").unwrap();
         assert!(is_sensitive_served_path(
             root,
             &root.join(".calepin/paper/results.ipynb")
@@ -373,8 +394,15 @@ mod tests {
                 root,
                 &root.join("_custom/chapter").join(file)
             ));
+            // The author's own data may use the same names.
+            assert!(!is_sensitive_served_path(
+                root,
+                &root.join("data").join(file)
+            ));
         }
-        assert!(!is_sensitive_served_path(root, &root.join("index.html")));
+        for public in ["index.html", ".calepin/favicon.svg"] {
+            assert!(!is_sensitive_served_path(root, &root.join(public)));
+        }
     }
 
     #[test]
