@@ -14,7 +14,7 @@ Try the new CLI on a separate copy. Check tables, figures, references and blog t
 
 ## Upgrading an existing blog
 
-If your site's `blog.typ` reads `results.json`, update it before rebuilding. An old cache can silently show outdated thumbnails. Run `calepin new website fresh-site` in a temporary directory, adding `--theme academic` for an academic site. Copy `fresh-site/blog.typ` and any localized versions such as `fresh-site/fr/blog.typ` to the corresponding locations in your site. If you customized the listing, merge both changes below instead.
+If your site's `blog.typ` reads `results.json`, update it before rebuilding. The first compile renames each old `results.json` to `results.legacy.json`, so a listing that still reads it stops the build with a missing-file error instead of showing outdated thumbnails. Run `calepin new website fresh-site` in a temporary directory, adding `--theme academic` for an academic site. Copy `fresh-site/blog.typ` and any localized versions such as `fresh-site/fr/blog.typ` to the corresponding locations in your site. If you customized the listing, merge both changes below instead.
 
 1. In `_listing-thumbnail`, replace the old JSON lookup and image loop after the `stem` declaration with the following code.
 
@@ -40,14 +40,14 @@ Use your configured asset directory in place of `.calepin` if it differs. Recomp
 
 ## Build and use
 
-Existing documents retain the same Calepin imports, fences, options, references and store syntax. Recompile once to regenerate old caches. The CLI ignores legacy results and figure trees. Use the ordinary clean command if you want to remove them.
+Existing documents retain the same Calepin imports, fences, options, references and store syntax. Recompile once to regenerate old caches. The CLI does not read legacy results or figure trees. It renames an old `results.json` to `results.legacy.json` and leaves the figures in place. Use the ordinary clean command if you want to remove them.
 
 ```sh
 calepin compile paper.typ
 calepin export paper.typ --output analysis.ipynb
 ```
 
-The destination defaults to `paper.ipynb`. Use the same project root, config, execution directory and overrides as the original build. Export reruns the Typst metadata query and checks for a complete, current record. It refuses missing, modified or stale results without running any computation. Export applies display-only changes to the verified snapshot in memory. It leaves the active watch files and cache untouched. Strict export rejects missing engines while allowing chunks with evaluation disabled. Use `--force` to replace an existing destination. Export includes hidden code, outputs and store values. Review them before sharing.
+The destination defaults to `paper.ipynb`. Use the same project root, config, execution directory and overrides as the original build. Export reruns the Typst metadata query and checks for a complete, current record. It refuses missing, modified or stale results without running any computation. Export applies display-only changes to the verified snapshot in memory. It leaves the active watch files and cache untouched. Strict export rejects missing engines while allowing chunks with evaluation disabled. Use `--force` to replace an existing destination. Export includes hidden code, outputs and store values, and prints a note when there are any. Review them before sharing.
 
 ### Package layout
 

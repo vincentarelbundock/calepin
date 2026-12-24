@@ -56,6 +56,7 @@ class NotebookTests(unittest.TestCase):
             text=True,
             timeout=90,
         )
+        self.stderr = result.stderr
         if error is None:
             self.assertEqual(result.returncode, 0, result.stderr)
         else:
@@ -95,6 +96,7 @@ plt.show()
         png = book["cells"][1]["outputs"][0]["data"]["image/png"]
         self.assertTrue(base64.b64decode(png, validate=True).startswith(b"\x89PNG"))
         self.command(*export)
+        self.assertIn("hidden code or results: 1, stored values: 1", self.stderr)
         self.assertEqual(original, self.shared.read_bytes())
         self.shared.write_text("keep")
         self.command(*export, error="--force")

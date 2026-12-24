@@ -12,6 +12,8 @@ use super::model::{
 };
 use super::paths::slash_path;
 
+const LEGACY_RESULTS_BACKUP: &str = "results.legacy.json";
+
 fn encode_outputs(items: Vec<ResultItem>, metadata: &mut Value) -> Vec<Value> {
     let mut outputs = Vec::new();
     let mut events = Vec::new();
@@ -121,6 +123,36 @@ pub fn build_results_document_with_store(
     });
     record["cells"] = Value::Array(cells);
     Ok(record)
+}
+
+/// Move a `results.json` left by Calepin 0.0.67 or earlier out of the way. A
+/// template that still reads it would otherwise show outdated results without
+/// any error. Renamed rather than deleted: the results may be costly to redo.
+pub fn retire_legacy_results(results_path: &Path) -> Result<()> {
+    let legacy = results_path.with_file_name("results.json");
+    match std::fs::rename(&legacy, legacy.with_file_name(LEGACY_RESULTS_BACKUP)) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(err).with_context(|| format!("failed to rename outdated {}", legacy.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Count the cells whose code or results the document hides, and the stored
+/// values. An exported notebook contains all of them.
+pub fn hidden_content(record: &[u8]) -> Result<(usize, usize)> {
+    let record: Value = serde_json::from_slice(record)?;
+    let cells = record["cells"].as_array().map_or(0, |cells| {
+        cells
+            .iter()
+            .map(|cell| &cell["metadata"]["calepin"]["options"])
+            .filter(|options| options["echo"] == false || options["results"] == "hide")
+            .count()
+    });
+    let stored = record["metadata"]["calepin"]["store"]
+        .as_object()
+        .map_or(0, Map::len);
+    Ok((cells, stored))
 }
 
 pub fn write_results(path: &Path, document: &Value) -> Result<u64> {

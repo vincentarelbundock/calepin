@@ -139,6 +139,9 @@ def blog(old, new, folder):
 
     post.write_text(body)
     previous = thumbnail(old, "legacy")
+    # Without the documented template change, the build must fail visibly.
+    post.write_text(body.replace("plot(1:3)", "plot(2:1)"))
+    run(folder, new, "compile", site, "unmigrated", failure=b"results.json")
     for listing in ("blog.typ", "fr/blog.typ"):
         shutil.copyfile(fresh / listing, site / listing)
     post.write_text(body.replace("plot(1:3)", "plot(3:1)"))
@@ -180,8 +183,10 @@ print("original")
     source.write_text(code.replace("original", "updated"))
     run(folder, new, "export", source, failure=b"stale")
     check(new, 3, b"updated")
-    if (cache / "results.json").read_bytes() != legacy:
-        raise AssertionError("upgrade overwrote legacy data")
+    if (cache / "results.json").exists():
+        raise AssertionError("outdated results are still readable by old templates")
+    if (cache / "results.legacy.json").read_bytes() != legacy:
+        raise AssertionError("upgrade lost legacy data")
     # Simulate interrupted publication: old record with a newer fingerprint.
     for count, damaged in enumerate((previous, b'{"cells":'), 4):
         record.write_bytes(damaged)

@@ -1059,6 +1059,7 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         completed_store.clone(),
         generation.clone(),
     )?;
+    super::results::retire_legacy_results(&plan.layout.results_path)?;
     // Publish results before the wrapper. The wrapper carries the same
     // generation and refuses to render against a mismatched results snapshot,
     // so an active Typst watcher cannot publish a mixed build.
