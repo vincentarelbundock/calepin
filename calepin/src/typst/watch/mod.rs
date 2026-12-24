@@ -17,8 +17,8 @@ use anyhow::{Context, Result};
 use crate::cli::WatchArgs;
 use crate::html::SiteContextInput;
 use crate::typst::compile::{
-    postprocess_html_output, resolve_output_format, resolve_output_path, typst_watch_args,
-    validate_forwarded_typst_args, OutputFormat, ReservedInputs,
+    postprocess_html_output, rendered_images, resolve_output_format, resolve_output_path,
+    typst_watch_args, validate_forwarded_typst_args, OutputFormat, ReservedInputs,
 };
 use crate::typst::preprocess::{
     prepare_preprocess_plan, preprocess_cached, preprocess_cached_plan, PreprocessOptions,
@@ -109,8 +109,14 @@ fn start_html_output_postprocessor(
     })
 }
 
-fn preprocess_options(args: &WatchArgs, sync_pages: bool) -> PreprocessOptions {
-    PreprocessOptions {
+fn preprocess_options(args: &WatchArgs, sync_pages: bool) -> Result<PreprocessOptions> {
+    let output = rendered_images(
+        &args.input,
+        args.common.root.as_deref(),
+        args.output.as_deref(),
+        args.format.map(OutputFormat::from),
+    )?;
+    Ok(PreprocessOptions {
         input: args.input.clone(),
         root: args.common.root.clone(),
         execute_dir: args.common.execute_dir.clone(),
@@ -127,7 +133,8 @@ fn preprocess_options(args: &WatchArgs, sync_pages: bool) -> PreprocessOptions {
         asset_dir: None,
         config_overrides: args.common.sets.clone(),
         force: false,
-    }
+        output,
+    })
 }
 
 /// Cell for the `typst watch` child so the signal handler can reach it. Only
@@ -198,7 +205,7 @@ fn watch_preprocess_changes(
     action: &'static str,
     site_context: Option<Arc<RwLock<SiteContextInput>>>,
 ) -> Result<()> {
-    let options = preprocess_options(args, sync_pages);
+    let options = preprocess_options(args, sync_pages)?;
     let quiet = args.common.quiet;
     // A panic inside `on_change` (for example a store shape `expect()`
     // failing) must not silently end the watcher thread while `typst watch`
@@ -269,7 +276,7 @@ fn watch_preprocess_changes(
 }
 
 fn run_eval_only_watch(args: WatchArgs) -> Result<()> {
-    let initial = preprocess_cached(preprocess_options(&args, false))?;
+    let initial = preprocess_cached(preprocess_options(&args, false)?)?;
     publish_active_binding(&initial.layout)?;
     // `--eval-only` never spawns a `typst watch` child, so the signal
     // handler has nothing to kill on a second signal beyond the entry files.
@@ -315,7 +322,7 @@ pub fn run_watch(args: WatchArgs) -> Result<()> {
     let sync_pages = format.unwrap_or(OutputFormat::Pdf) == OutputFormat::Pdf;
     validate_forwarded_typst_args(&args.typst_args, format)?;
 
-    let initial = preprocess_cached(preprocess_options(&args, sync_pages))?;
+    let initial = preprocess_cached(preprocess_options(&args, sync_pages)?)?;
     publish_active_binding(&initial.layout)?;
 
     // Installed before the child spawns so a signal during setup is still

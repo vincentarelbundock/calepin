@@ -138,6 +138,9 @@ pub(super) struct WebsitePreprocessOptions<'a> {
     pub(super) parallelism: Option<usize>,
     pub(super) progress: ProgressManager,
     pub(super) force: bool,
+    /// The site's output directory, unless pages are written beside their
+    /// sources.
+    pub(super) out_dir: Option<&'a Path>,
 }
 
 enum WebsitePreprocessWork {
@@ -177,6 +180,7 @@ pub(super) fn preprocess_documents(
                 asset_dir: Some(options.asset_dir.to_path_buf()),
                 config_overrides: options.config_overrides.to_vec(),
                 force: options.force,
+                output: options.out_dir.map(Path::to_path_buf),
             })
             .with_context(|| format!("failed to scan {}", input.display()))?;
             let work = if preprocess_plan_cache_hit(&mut plan)? {

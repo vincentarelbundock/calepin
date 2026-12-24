@@ -7,7 +7,7 @@ use crate::html::{
     HtmlSyntaxTheme, SiteContextInput,
 };
 use crate::typst::model::LayoutPaths;
-use crate::typst::paths::artifact_reference;
+use crate::typst::paths::{artifact_reference, resolve_layout};
 use crate::typst::run::{
     push_calepin_inputs, push_input, run_typst_diagnostics, source_dir_input, CalepinMode,
     CalepinTarget, INPUT_ASSETS, INPUT_CURRENT_HREF, INPUT_IMAGE_META, INPUT_PAGES,
@@ -330,6 +330,27 @@ fn output_extension(format: Option<OutputFormat>) -> &'static str {
     format.unwrap_or(OutputFormat::Pdf).extension()
 }
 
+/// Where this command renders images to, when it renders images at all.
+pub(crate) fn rendered_images(
+    input: &Path,
+    root: Option<&Path>,
+    output: Option<&Path>,
+    format: Option<OutputFormat>,
+) -> Result<Option<PathBuf>> {
+    let format = resolve_output_format(format, output);
+    if !matches!(format, Some(OutputFormat::Png | OutputFormat::Svg)) {
+        return Ok(None);
+    }
+    let path = resolve_output_path(&resolve_layout(input, root)?, output, format);
+    // The project scan reports resolved paths. The file may not exist yet.
+    let resolved = path
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .zip(path.file_name())
+        .map(|(parent, name)| parent.join(name));
+    Ok(Some(resolved.unwrap_or(path)))
+}
+
 pub(crate) fn resolve_output_path(
     layout: &LayoutPaths,
     output: Option<&Path>,
@@ -525,7 +546,6 @@ pub fn compile_with_typst(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::typst::paths::resolve_layout;
 
     #[test]
     fn rejects_reserved_forwarded_inputs() {

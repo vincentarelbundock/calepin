@@ -75,6 +75,7 @@ pub fn extract_scripts(args: CompileArgs) -> Result<()> {
         asset_dir: None,
         config_overrides: args.common.sets,
         force: args.force,
+        output: None,
     })?;
     // Planning stages the document body beside the source. Script extraction
     // never renders, so nothing downstream needs those files.

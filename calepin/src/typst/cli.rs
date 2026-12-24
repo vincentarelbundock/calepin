@@ -10,7 +10,7 @@ use crate::cli::{
 };
 use crate::html::SiteContextInput;
 use crate::typst::compile::{
-    compile_with_typst, resolve_output_format, CompileOptions, OutputFormat,
+    compile_with_typst, rendered_images, resolve_output_format, CompileOptions, OutputFormat,
 };
 use crate::typst::preprocess::{preprocess_cached, PreprocessOptions};
 use crate::typst::runtime::publish_active_binding;
@@ -400,6 +400,7 @@ fn single_document(
         asset_dir: None,
         config_overrides: common.sets,
         force,
+        output: None,
     }
 }
 
@@ -479,7 +480,16 @@ pub fn handle_compile(args: CompileArgs) -> Result<()> {
     let format = args.format.map(OutputFormat::try_from).transpose()?;
     let keep_intermediates = args.common.keep_intermediates;
     let mut site_context = SiteContextInput::default();
-    let output = preprocess_cached(single_document(args.input, args.common, args.force))?;
+    let rendered = rendered_images(
+        &args.input,
+        args.common.root.as_deref(),
+        args.output.as_deref(),
+        format,
+    )?;
+    let output = preprocess_cached(PreprocessOptions {
+        output: rendered,
+        ..single_document(args.input, args.common, args.force)
+    })?;
     let panic_guard =
         crate::typst::paths::EntryFilePanicGuard::new(&output.layout, keep_intermediates);
     // The HTML theme step reuses the merged document variables (config < setup

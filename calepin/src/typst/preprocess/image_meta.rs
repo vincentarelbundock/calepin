@@ -13,12 +13,15 @@ use crate::typst::paths::slash_path;
 
 const IMAGE_META_FILE: &str = "image-meta.json";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct ImageMetaDocument {
     schema: u8,
     images: BTreeMap<String, ImageMetaEntry>,
-    // Only source references affect execution. The gallery index also
-    // includes unrelated images and Typst's own PNG and SVG outputs.
+    /// Content hash of every project image, by root-relative path. Unlike
+    /// `images`, this includes files whose dimensions cannot be read.
+    #[serde(skip)]
+    hashes: BTreeMap<String, String>,
+    /// Images named by a string in the document itself.
     #[serde(skip)]
     referenced: BTreeSet<String>,
 }
@@ -42,51 +45,115 @@ struct ImageMetaEntry {
     mtime_nanos: Option<u32>,
 }
 
-impl ImageMetaDocument {
-    pub(super) fn signature(
-        &self,
-        layout: &LayoutPaths,
-        cwd: &Path,
-        chunks: &[ChunkSpec],
-    ) -> Result<u64> {
-        let inputs: BTreeMap<_, _> = self
-            .referenced
-            .iter()
-            .filter_map(|key| self.images.get(key).map(|entry| (key, &entry.xxh3)))
-            .collect();
-        // The queried code also covers included files. Engine paths resolve
-        // from the execution directory, independently of Typst's image paths.
-        // Hash these inputs directly: engines can read files for which the
-        // gallery has no dimensions, or whose size and mtime were preserved.
-        let mut engine_inputs = BTreeMap::new();
-        for chunk in chunks {
-            for quote in ['\'', '"'] {
-                for literal in string_literals(&chunk.code, quote) {
-                    if !is_supported_image_path(Path::new(&literal))
-                        || is_external_reference(&literal)
-                    {
-                        continue;
-                    }
-                    let Ok(path) = cwd.join(&literal).canonicalize() else {
-                        continue;
-                    };
-                    if !path.starts_with(&layout.root) || !path.is_file() {
-                        continue;
-                    }
-                    let key = slash_path(&path);
-                    if let std::collections::btree_map::Entry::Vacant(entry) =
-                        engine_inputs.entry(key)
-                    {
-                        let bytes = fs::read(&path)
-                            .with_context(|| format!("failed to read {}", path.display()))?;
-                        entry.insert(xxh3_64(&bytes));
+/// Images whose contents can change the results of these chunks, with their
+/// hashes. The caller compares this with what the previous run recorded.
+///
+/// A chunk that names an image in full depends on that file. One that builds
+/// or searches for image paths could open any of them, so it depends on every
+/// image in the project.
+pub(super) fn execution_images(
+    document: &ImageMetaDocument,
+    layout: &LayoutPaths,
+    cwd: &Path,
+    chunks: &[ChunkSpec],
+) -> Result<BTreeMap<String, String>> {
+    let mut named = document.referenced.clone();
+    let mut any = false;
+    for chunk in chunks {
+        match images_in_code(&chunk.code) {
+            Some(paths) => {
+                for path in paths {
+                    match cwd.join(path).canonicalize() {
+                        Ok(path) if path.is_file() => {
+                            named.insert(root_relative(layout, &path));
+                        }
+                        // Perhaps the end of a path that is put together.
+                        _ => any = true,
                     }
                 }
             }
+            None => any = true,
         }
-        let bytes = serde_json::to_vec(&(inputs, engine_inputs))?;
-        Ok(xxh3_64(&bytes))
     }
+    let mut images = BTreeMap::new();
+    if any {
+        images.extend(document.hashes.clone());
+    }
+    for name in named {
+        let hash = match document.hashes.get(&name) {
+            Some(hash) => hash.clone(),
+            // Outside the project, or in a directory the scan skips.
+            None => content_hash(&layout.root.join(&name))?,
+        };
+        images.insert(name, hash);
+    }
+    Ok(images)
+}
+
+/// Remove files that Typst rendered from the document.
+pub(super) fn drop_outputs(images: &mut BTreeMap<String, String>, outputs: &BTreeSet<String>) {
+    images.retain(|name, _| !outputs.iter().any(|output| is_output(name, output)));
+}
+
+/// Every image path written out in `code`, or `None` when the code finds
+/// images some other way. Errs on the side of `None`.
+fn images_in_code(code: &str) -> Option<Vec<&str>> {
+    const SEARCHES: &[&str] = &[
+        "glob",
+        "listdir",
+        "scandir",
+        "iterdir",
+        "os.walk",
+        "list.files",
+        "list_files",
+        "dir_ls",
+        "readdir",
+    ];
+    if SEARCHES.iter().any(|name| code.contains(name)) {
+        return None;
+    }
+    let mut paths = Vec::new();
+    for (dot, _) in code.match_indices('.') {
+        let rest = &code[dot + 1..];
+        let end = rest
+            .find(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            .unwrap_or(rest.len());
+        if !is_supported_image_extension(&rest[..end]) {
+            continue;
+        }
+        let quote = rest[end..].chars().next();
+        let start = code[..dot].rfind(['\'', '"', '`', '\n'])? + 1;
+        let path = &code[start..dot + 1 + end];
+        if is_external_reference(path) {
+            continue;
+        }
+        if !matches!(quote, Some('\'' | '"' | '`')) || code[..start].chars().next_back() != quote {
+            return None;
+        }
+        paths.push(path);
+    }
+    Some(paths)
+}
+
+/// `output` is a file, a directory, or a page template such as `page-{p}.png`.
+fn is_output(name: &str, output: &str) -> bool {
+    if let (Some(open), Some(close)) = (output.find('{'), output.rfind('}')) {
+        return name.len() >= open + output.len() - close - 1
+            && name.starts_with(&output[..open])
+            && name.ends_with(&output[close + 1..]);
+    }
+    name.strip_prefix(output)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn content_hash(path: &Path) -> Result<String> {
+    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    Ok(format!("{:016x}", xxh3_64(&bytes)))
+}
+
+/// Root-relative when inside the project, absolute otherwise.
+pub(super) fn root_relative(layout: &LayoutPaths, path: &Path) -> String {
+    slash_path(path.strip_prefix(&layout.root).unwrap_or(path))
 }
 
 pub(crate) fn image_meta_relative_path(layout: &LayoutPaths) -> PathBuf {
@@ -135,13 +202,17 @@ fn collect_image_meta(
     let cached_by_path = cached_entry_by_path(previous);
 
     let mut images = BTreeMap::new();
+    let mut hashes = BTreeMap::new();
     for (path, keys) in keys_by_path {
-        let rel = path
-            .strip_prefix(&layout.root)
-            .map(slash_path)
-            .unwrap_or_else(|_| path.display().to_string());
-        let metadata =
-            fs::metadata(&path).with_context(|| format!("failed to stat {}", path.display()))?;
+        let rel = root_relative(layout, &path);
+        // Other pages of a site may be running chunks that replace images.
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to stat {}", path.display()))
+            }
+        };
         let (mtime_secs, mtime_nanos) = file_mtime(&metadata);
         let cached = cached_by_path.get(rel.as_str()).copied();
         let reusable = cached.filter(|cached| {
@@ -154,14 +225,21 @@ fn collect_image_meta(
         let entry = if let Some(cached) = reusable {
             cached.clone()
         } else {
-            let bytes =
-                fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| format!("failed to read {}", path.display()))
+                }
+            };
+            let xxh3 = format!("{:016x}", xxh3_64(&bytes));
             let Some((width, height)) = dimensions(&path, &bytes) else {
+                hashes.insert(rel, xxh3);
                 continue;
             };
             ImageMetaEntry {
                 path: rel,
-                xxh3: format!("{:016x}", xxh3_64(&bytes)),
+                xxh3,
                 bytes: bytes.len() as u64,
                 width,
                 height,
@@ -169,6 +247,7 @@ fn collect_image_meta(
                 mtime_nanos,
             }
         };
+        hashes.insert(entry.path.clone(), entry.xxh3.clone());
         for key in keys {
             images.insert(key, entry.clone());
         }
@@ -177,6 +256,7 @@ fn collect_image_meta(
     Ok(ImageMetaDocument {
         schema: 1,
         images,
+        hashes,
         referenced,
     })
 }
@@ -232,7 +312,7 @@ fn collect_literal_image_keys(
     let mut referenced = BTreeSet::new();
     let source = fs::read_to_string(&layout.input)
         .with_context(|| format!("failed to read {}", layout.input.display()))?;
-    for literal in string_literals(&source, '"') {
+    for literal in string_literals(&source) {
         if !is_supported_image_reference(&literal) || is_external_reference(&literal) {
             continue;
         }
@@ -242,9 +322,8 @@ fn collect_literal_image_keys(
         if !path.is_file() {
             continue;
         }
-        let keys = keys_by_path.entry(path).or_default();
-        referenced.insert(literal.clone());
-        keys.insert(literal);
+        referenced.insert(root_relative(layout, &path));
+        keys_by_path.entry(path).or_default().insert(literal);
     }
     Ok(referenced)
 }
@@ -273,11 +352,11 @@ fn resolve_local_reference(layout: &LayoutPaths, reference: &str) -> Option<Path
     canonical.starts_with(&layout.root).then_some(canonical)
 }
 
-fn string_literals(source: &str, quote: char) -> Vec<String> {
+fn string_literals(source: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut chars = source.char_indices().peekable();
     while let Some((_, ch)) = chars.next() {
-        if ch != quote {
+        if ch != '"' {
             continue;
         }
         let mut literal = String::new();
@@ -292,7 +371,7 @@ fn string_literals(source: &str, quote: char) -> Vec<String> {
                 escaped = true;
                 continue;
             }
-            if ch == quote {
+            if ch == '"' {
                 break;
             }
             literal.push(ch);
@@ -541,6 +620,49 @@ fn svg_quoted_attr_value(tag: &str, start: usize) -> Option<String> {
 mod tests {
     use super::*;
     use crate::typst::testfixtures;
+
+    #[test]
+    fn finds_images_written_out_in_code() {
+        for (code, paths) in [
+            ("x = 1", vec![]),
+            (
+                "img = open('a b/c.PNG'); plt.savefig(\"d.svg\")",
+                vec!["a b/c.PNG", "d.svg"],
+            ),
+            ("fetch('https://example.org/a.png')", vec![]),
+            ("df.gif_count; format = 'png'", vec![]),
+            // An apostrophe earlier in the code must not hide the path.
+            ("# don't\nopen('a.png')", vec!["a.png"]),
+        ] {
+            assert_eq!(images_in_code(code), Some(paths), "{code}");
+        }
+        for code in [
+            "Path('.').glob('*')",
+            "for p in os.listdir(d): show(p)",
+            "open(f'{name}.png'.strip())\nx.png",
+            "readPNG(paste0(name, x.png))",
+        ] {
+            assert_eq!(images_in_code(code), None, "{code}");
+        }
+    }
+
+    #[test]
+    fn recognizes_rendered_outputs() {
+        for (name, output) in [
+            ("paper.svg", "paper.svg"),
+            ("out/page-12.png", "out/page-{0p}.png"),
+            ("_site/img/a.png", "_site"),
+        ] {
+            assert!(is_output(name, output), "{name} {output}");
+        }
+        for (name, output) in [
+            ("paper.svg", "paper"),
+            ("other/page-1.png", "out/page-{p}.png"),
+            ("_site2/a.png", "_site"),
+        ] {
+            assert!(!is_output(name, output), "{name} {output}");
+        }
+    }
 
     #[test]
     fn skips_generated_artifact_root() {

@@ -457,6 +457,7 @@ fn build_site(args: WebsiteBuildOptions) -> Result<WebsiteBuildResult> {
         parallelism: args.parallelism,
         progress: progress.clone(),
         force: args.force,
+        out_dir: (out_dir != src_dir).then_some(out_dir.as_path()),
     })?;
     let page_meta = load_page_meta(&src_dir, &typ_files, &asset_dir);
     let metadata = SiteMetadata::from_config(

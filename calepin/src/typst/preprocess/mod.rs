@@ -5,6 +5,7 @@ mod staging;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -36,7 +37,7 @@ const EXPANSION_MANIFEST_FILE: &str = "expansion.json";
 const EXPANSION_MANIFEST_SCHEMA: u8 = 3;
 
 use fingerprint::{preprocess_fingerprint, ExecutionFingerprintInputs};
-use image_meta::write_image_meta;
+use image_meta::{drop_outputs, execution_images, write_image_meta, ImageMetaDocument};
 use staging::{
     notebook_template_context, raw_chunk_langs, write_query_wrapper, write_render_wrapper,
 };
@@ -69,6 +70,9 @@ pub struct PreprocessOptions {
     pub config_overrides: Vec<String>,
     /// Re-execute chunks even when the preprocessing fingerprint matches.
     pub force: bool,
+    /// What this run will render: a file or page template, or a site's output
+    /// directory. Images found there are not inputs to the chunks.
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -107,6 +111,8 @@ pub struct PreprocessPlan {
     staged_input: PathBuf,
     runtime_import: String,
     page_meta: Option<Value>,
+    image_meta: ImageMetaDocument,
+    output: Option<PathBuf>,
     /// Set once the saved results are known to match this plan.
     cached: Option<ValidatedSnapshot>,
 }
@@ -117,9 +123,14 @@ struct ExpansionManifest {
     fingerprint: u64,
     generation: String,
     record_hash: u64,
+    /// Hashes of the images the chunks could read, taken after they ran so
+    /// that a chunk's own images do not count as changes.
+    images: BTreeMap<String, String>,
+    /// Root-relative locations this document has been rendered to.
+    outputs: BTreeSet<String>,
     completed_store: serde_json::Map<String, Value>,
     stabilized_chunks: Vec<ChunkSpec>,
-    writers: std::collections::BTreeMap<String, String>,
+    writers: BTreeMap<String, String>,
 }
 
 pub fn preprocess_cached(options: PreprocessOptions) -> Result<PreprocessOutput> {
@@ -166,8 +177,8 @@ pub fn refresh_cached_preprocess_output(mut plan: PreprocessPlan) -> Result<Prep
     if hash != manifest.record_hash {
         write_record(&plan.layout.results_path, &bytes)?;
         manifest.record_hash = hash;
-        write_manifest(&plan.layout, &manifest)?;
     }
+    write_manifest(&plan.layout, &manifest)?;
     write_final_render_wrapper(&mut plan, &manifest.generation)?;
     let _ = fs::remove_file(&plan.query_store_path);
     write_notebook_binding(&plan.layout, &plan.raw_languages)?;
@@ -383,7 +394,7 @@ fn prepare_plan(
     }
 
     // Collect unique Jupyter kernel names so the render wrapper gets their show rules.
-    let jupyter_kernels: std::collections::BTreeSet<&str> = chunks
+    let jupyter_kernels: BTreeSet<&str> = chunks
         .iter()
         .filter_map(|c| {
             if let EngineName::Jupyter(k) = &c.engine {
@@ -422,7 +433,6 @@ fn prepare_plan(
         },
         &effective_theme,
         asset_dir,
-        image_meta.signature(&layout, &cwd, &chunks)?,
     )?;
 
     Ok(PreprocessPlan {
@@ -451,6 +461,8 @@ fn prepare_plan(
         staged_input,
         runtime_import,
         page_meta: metadata.page_meta,
+        image_meta,
+        output: options.output,
         cached: None,
     })
 }
@@ -494,16 +506,39 @@ fn write_expansion_manifest(
     record_hash: u64,
     completed_store: &serde_json::Map<String, Value>,
 ) -> Result<()> {
+    let saved = read_expansion_manifest(&plan.layout);
+    let outputs = known_outputs(plan, saved.map(|saved| saved.outputs).unwrap_or_default());
+    let images = plan_images(plan, &plan.chunks, &outputs)?;
     let manifest = ExpansionManifest {
         schema: EXPANSION_MANIFEST_SCHEMA,
         fingerprint: plan.fingerprint,
         generation: generation.to_string(),
         record_hash,
+        images,
+        outputs,
         completed_store: completed_store.clone(),
         stabilized_chunks: plan.chunks.clone(),
         writers: writer_provenance(&plan.chunks),
     };
     write_manifest(&plan.layout, &manifest)
+}
+
+/// Everything earlier runs rendered to, plus this run's own output.
+fn known_outputs(plan: &PreprocessPlan, mut saved: BTreeSet<String>) -> BTreeSet<String> {
+    if let Some(output) = &plan.output {
+        saved.insert(image_meta::root_relative(&plan.layout, output));
+    }
+    saved
+}
+
+fn plan_images(
+    plan: &PreprocessPlan,
+    chunks: &[ChunkSpec],
+    outputs: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
+    let mut images = execution_images(&plan.image_meta, &plan.layout, &plan.cwd, chunks)?;
+    drop_outputs(&mut images, outputs);
+    Ok(images)
 }
 
 /// Written last: until the manifest matches the record, the next run executes
@@ -547,7 +582,7 @@ fn validated_snapshot(
     plan: &mut PreprocessPlan,
     usage: CacheUse,
 ) -> Result<Option<ValidatedSnapshot>> {
-    let Some(manifest) = read_expansion_manifest(&plan.layout) else {
+    let Some(mut manifest) = read_expansion_manifest(&plan.layout) else {
         return Ok(None);
     };
     if manifest.schema != EXPANSION_MANIFEST_SCHEMA || manifest.fingerprint != plan.fingerprint {
@@ -639,6 +674,13 @@ fn validated_snapshot(
         return Ok(None);
     }
 
+    manifest.outputs = known_outputs(plan, manifest.outputs);
+    drop_outputs(&mut manifest.images, &manifest.outputs);
+    if plan_images(plan, &parsed_chunks, &manifest.outputs)? != manifest.images {
+        restore_initial_query_state(plan)?;
+        return Ok(None);
+    }
+
     // Calepin wrote the record and its hash together, so matching bytes need
     // no further inspection.
     let bytes = fs::read(&plan.layout.results_path)
@@ -674,7 +716,7 @@ fn validated_snapshot(
     Ok(Some(ValidatedSnapshot { bytes, manifest }))
 }
 
-fn writer_provenance(chunks: &[ChunkSpec]) -> std::collections::BTreeMap<String, String> {
+fn writer_provenance(chunks: &[ChunkSpec]) -> BTreeMap<String, String> {
     chunks
         .iter()
         .flat_map(|chunk| {
@@ -1048,6 +1090,10 @@ pub fn execute_preprocess_plan_with_chunk_progress(
     write_final_render_wrapper(&mut plan, &generation)?;
     let _ = fs::remove_file(&plan.query_store_path);
     write_notebook_binding(&plan.layout, &plan.raw_languages)?;
+    if !plan.chunks.is_empty() {
+        // The chunks may have written images.
+        plan.image_meta = write_image_meta(&plan.layout)?;
+    }
     write_expansion_manifest(&plan, &generation, record_hash, &completed_store)?;
     if plan.sync_pages {
         if let Err(error) = write_page_sync(&plan.executables.typst, &plan.layout, &plan.chunks) {
@@ -1458,6 +1504,7 @@ mod tests {
             asset_dir: None,
             config_overrides: Vec::new(),
             force: false,
+            output: None,
         })
         .unwrap();
 
@@ -1494,6 +1541,7 @@ mod tests {
             asset_dir: None,
             config_overrides: vec!["theme=academic".to_string()],
             force: false,
+            output: None,
         })
         .unwrap();
 
@@ -1531,6 +1579,7 @@ mod tests {
             asset_dir: None,
             config_overrides: Vec::new(),
             force: false,
+            output: None,
         })
         .unwrap();
 
@@ -1603,7 +1652,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
 
@@ -1618,7 +1666,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
 
@@ -1638,7 +1685,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({"region": "NY"})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         let changed = preprocess_fingerprint(
@@ -1648,7 +1694,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({"region": "CA"})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         assert_ne!(baseline, changed);
@@ -1667,7 +1712,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
 
@@ -1678,7 +1722,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         assert_ne!(baseline, code_changed);
@@ -1692,7 +1735,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         assert_ne!(baseline, exec_changed);
@@ -1706,7 +1748,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         assert_ne!(baseline, executables_changed);
@@ -1725,7 +1766,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         let changed = preprocess_fingerprint(
@@ -1735,7 +1775,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Typst,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         assert_ne!(baseline, changed);
@@ -1754,7 +1793,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         let custom_asset_dir = preprocess_fingerprint(
@@ -1764,7 +1802,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new("_runtime"),
-            0,
         )
         .unwrap();
         assert_ne!(default_asset_dir, custom_asset_dir);
@@ -1824,6 +1861,8 @@ mod tests {
             staged_input: PathBuf::new(),
             runtime_import: String::new(),
             page_meta: None,
+            image_meta: ImageMetaDocument::default(),
+            output: None,
             cached: None,
         }
     }

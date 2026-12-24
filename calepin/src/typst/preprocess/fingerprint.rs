@@ -15,7 +15,6 @@ pub(super) fn preprocess_fingerprint(
     execution: ExecutionFingerprintInputs<'_>,
     theme: &crate::theme::ThemeSelection,
     asset_dir: &Path,
-    image_meta_signature: u64,
 ) -> Result<u64> {
     let payload = PreprocessFingerprint {
         schema: crate::typst::model::RESULT_SCHEMA_VERSION,
@@ -31,7 +30,6 @@ pub(super) fn preprocess_fingerprint(
         store: execution.store.clone(),
         theme: theme_fingerprint(theme),
         asset_dir: path_fingerprint(asset_dir),
-        image_meta: format!("{image_meta_signature:016x}"),
     };
     let bytes = serde_json::to_vec(&payload)?;
     Ok(xxh3_64(&bytes))
@@ -55,7 +53,6 @@ struct PreprocessFingerprint {
     store: serde_json::Value,
     theme: String,
     asset_dir: String,
-    image_meta: String,
 }
 
 /// The cache key for a chunk's own execution: label, engine, code, and exec
@@ -228,7 +225,6 @@ mod tests {
             execution,
             &theme,
             Path::new(".calepin"),
-            0,
         )
         .unwrap();
 
@@ -252,7 +248,6 @@ mod tests {
             execution,
             &theme,
             Path::new(".calepin"),
-            0,
         )
         .unwrap();
 

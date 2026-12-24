@@ -198,6 +198,59 @@ with Path("runs").open("a") as f:
         image.write_text(svg.replace("10", "125"))
         self.command(CLI, "export", "paper.typ", "--force", error="stale")
 
+    def test_edited_images_rerun_chunks_that_can_read_them(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'
+        photo = self.root / "photos/a.svg"
+        photo.parent.mkdir()
+        other = self.root / "other.svg"
+        runs = self.root / "runs"
+        for code, rerun_for_other in [
+            ("# don't stop\nopen('photos/a.svg').read()", False),
+            ("[open(p).read() for p in Path('photos').glob('*')]", True),
+            ("open('photos/' + 'a' + '.svg').read()", True),
+        ]:
+            with self.subTest(code=code):
+                photo.write_text(svg)
+                other.write_text(svg)
+                runs.write_text("")
+                (self.root / "paper.typ").write_text(f"""#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("python")[```
+from pathlib import Path
+{code}
+with Path("runs").open("a") as f:
+    f.write("x")
+```]
+""")
+                expected = "x"
+                for image, reruns in [(photo, True), (other, rerun_for_other)]:
+                    self.command(CLI, "compile", "paper.typ")
+                    self.command(CLI, "compile", "paper.typ")
+                    self.assertEqual(runs.read_text(), expected)
+                    image.write_text(svg.replace("10", "12"))
+                    self.command(CLI, "compile", "paper.typ")
+                    expected += "x" * reruns
+                    self.assertEqual(runs.read_text(), expected)
+
+    def test_images_written_by_a_chunk_are_not_changes(self):
+        (
+            self.root / "paper.typ"
+        ).write_text("""#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("python")[```
+import glob, time
+glob.glob("*.svg")
+svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'
+_ = open("plot.svg", "w").write(svg + f"<!-- {time.time_ns()} -->")
+_ = open("runs", "a").write("x")
+```]
+""")
+        # Rendering to images must not count as a change to the inputs either.
+        for args in [(), ("--format", "svg"), ("page-{p}.png",), ("--format", "png")]:
+            self.command(CLI, "compile", "paper.typ", *args)
+            self.command(CLI, "export", "paper.typ", "--force")
+        self.assertEqual((self.root / "runs").read_text(), "x")
+        (self.root / "plot.svg").write_text("<svg/>")
+        self.command(CLI, "export", "paper.typ", "--force", error="stale")
+
     @unittest.skipUnless(os.name == "posix", "Unix file permissions")
     def test_export_permissions(self):
         (self.root / "paper.typ").write_text("Hello")
