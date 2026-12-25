@@ -1,9 +1,10 @@
 # Calepin runtime modules
 
-The embedded Typst runtime is copied to `.calepin/runtime/`, with a generated
-`.calepin/calepin.typ` facade that imports the runtime modules. Runtime modules
-must explicitly import the modules they depend on; sibling imports in the facade
-do not share scope across modules.
+This is the Calepin library. The CLI copies it to `.calepin/runtime/`, and
+`make typst-package` assembles the Typst Universe package from the same files.
+`lib.typ` is the public API. `active.typ` says where saved results are; the CLI
+writes its own version of that file into a project. Modules must import what they
+depend on; imports in `lib.typ` do not share scope across modules.
 
 The `reader/` directory holds `calepin.notebook`, which reads saved notebooks and supplies shared MIME selection
 and binary decoding. The CLI bundles the shared Rust reader as WASM alongside the Typst modules.
@@ -22,9 +23,8 @@ and binary decoding. The CLI bundles the shared Rust reader as WASM alongside th
    - Shared loading and lookup helpers for the results document.
 6. `assets/typst-runtime/core/pages.typ`
    - Website page index loading and site-relative link resolution.
-7. `assets/typst-runtime/core/state.typ`
-   - Compatibility facade for the helpers that historically lived in this
-     module. New runtime code imports their focused modules directly.
+7. `assets/typst-runtime/core/config.typ`
+   - Where the results of the current document are.
 8. `assets/typst-runtime/notebook/defaults.typ`
    - Document and call option defaults plus automatic-label counters.
 9. `assets/typst-runtime/notebook/chunk-support.typ`
@@ -53,5 +53,5 @@ and binary decoding. The CLI bundles the shared Rust reader as WASM alongside th
    - Public element namespace and helpers, currently including `elements.gallery`
 
 `runtime.rs` writes the generated syntax theme as
-`.calepin/runtime/00_syntax-theme.typ`, copies every `.typ` file in this
-directory, and writes `.calepin/calepin.typ` as the public facade.
+`.calepin/runtime/00_syntax-theme.typ`, copies every other `.typ` file in this
+directory, and writes `.calepin/calepin.typ`, which re-exports `lib.typ`.

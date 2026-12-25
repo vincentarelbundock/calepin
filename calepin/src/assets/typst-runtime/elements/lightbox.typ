@@ -1,5 +1,5 @@
 #import "../core/target.typ": _is-html, _is-query
-#import "../core/assets.typ": _resolve-asset-href, _resolve-asset-path
+#import "../core/assets.typ": _project-image, _resolve-asset-href, _resolve-asset-path
 
 #let _dialog-close(label) = std.html.elem("button", attrs: (
   rel: "prev",
@@ -32,7 +32,7 @@
     return none
   }
   if not _is-html() {
-    return image(_resolve-asset-path(src, config: config), width: width, alt: alt)
+    return _project-image(_resolve-asset-path(src, config: config), width: width, alt: alt)
   }
   let href = _resolve-asset-href(src, config: config)
 
@@ -83,7 +83,7 @@
   if not _is-html() {
     if poster != none {
       return [
-        #image(
+        #_project-image(
           _resolve-asset-path(poster, config: config),
           width: width,
           alt: if alt == none { open-label } else { alt },

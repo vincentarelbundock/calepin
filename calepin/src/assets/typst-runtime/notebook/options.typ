@@ -95,3 +95,5 @@
 
 // Keep the engine argument for themes that import the historical helper.
 #let _resolve-options(engine, args) = _resolve-options-for(args)
+
+#let _fallback-warning() = _setup-defaults.get().at("default").at("fallback-warning", default: true)

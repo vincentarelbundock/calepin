@@ -40,9 +40,7 @@ const EXPANSION_MANIFEST_SCHEMA: u8 = 3;
 
 use fingerprint::{preprocess_fingerprint, ExecutionFingerprintInputs};
 use image_meta::{drop_outputs, execution_images, write_image_meta, ImageMetaDocument};
-use staging::{
-    notebook_template_context, raw_chunk_langs, write_query_wrapper, write_render_wrapper,
-};
+use staging::{notebook_template_context, write_query_wrapper, write_render_wrapper};
 
 pub(crate) use image_meta::image_meta_relative_path;
 
@@ -108,7 +106,6 @@ pub struct PreprocessPlan {
     display_root: Option<PathBuf>,
     store: serde_json::Value,
     theme: crate::theme::ThemeSelection,
-    raw_languages: Vec<String>,
     query_input: PathBuf,
     query_theme: crate::theme::ThemeSelection,
     query_store_path: PathBuf,
@@ -192,7 +189,7 @@ pub fn refresh_cached_preprocess_output(mut plan: PreprocessPlan) -> Result<Prep
     write_manifest(&plan.layout, &manifest)?;
     write_final_render_wrapper(&mut plan, &manifest.generation)?;
     let _ = fs::remove_file(&plan.query_store_path);
-    write_notebook_binding(&plan.layout, &plan.raw_languages)?;
+    write_notebook_binding(&plan.layout)?;
     if !plan.quiet && plan.status {
         eprintln!("[cache] {}", display_input(&plan));
     }
@@ -375,19 +372,6 @@ fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPl
         }
     }
 
-    // Collect unique Jupyter kernel names so the render wrapper gets their show rules.
-    let jupyter_kernels: BTreeSet<&str> = chunks
-        .iter()
-        .filter_map(|c| {
-            if let EngineName::Jupyter(k) = &c.engine {
-                Some(k.as_str())
-            } else {
-                None
-            }
-        })
-        .collect();
-    let kernel_names = jupyter_kernels.iter().copied().collect::<Vec<_>>();
-    let raw_languages = raw_chunk_langs(&kernel_names);
     let effective_theme = options
         .theme
         .clone()
@@ -432,7 +416,6 @@ fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPl
         display_root: options.display_root,
         store,
         theme: effective_theme,
-        raw_languages,
         query_input,
         query_theme: pre_query_theme,
         query_store_path,
@@ -696,7 +679,6 @@ fn validated_snapshot(
     plan.store = Value::Object(manifest.completed_store.clone());
     plan.setup_config = setup_config;
     plan.page_meta = page_meta;
-    plan.raw_languages = raw_languages_for_chunks(&plan.chunks);
     Ok(Some(ValidatedSnapshot { bytes, manifest }))
 }
 
@@ -711,17 +693,6 @@ fn writer_provenance(chunks: &[ChunkSpec]) -> BTreeMap<String, String> {
                 .map(|key| (key.clone(), chunk.label.clone()))
         })
         .collect()
-}
-
-fn raw_languages_for_chunks(chunks: &[ChunkSpec]) -> Vec<String> {
-    let kernels = chunks
-        .iter()
-        .filter_map(|chunk| match &chunk.engine {
-            EngineName::Jupyter(kernel) => Some(kernel.as_str()),
-            _ => None,
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    raw_chunk_langs(&kernels.into_iter().collect::<Vec<_>>())
 }
 
 fn write_final_render_wrapper(plan: &mut PreprocessPlan, generation: &str) -> Result<()> {
@@ -1069,10 +1040,9 @@ pub fn execute_preprocess_plan_with_chunk_progress(
     // so an active Typst watcher cannot publish a mixed build.
     let record_hash = write_results(&plan.layout, &document)?;
     plan.store = Value::Object(completed_store.clone());
-    plan.raw_languages = raw_languages_for_chunks(&plan.chunks);
     write_final_render_wrapper(&mut plan, &generation)?;
     let _ = fs::remove_file(&plan.query_store_path);
-    write_notebook_binding(&plan.layout, &plan.raw_languages)?;
+    write_notebook_binding(&plan.layout)?;
     if !plan.chunks.is_empty() {
         // The chunks may have written images.
         plan.image_meta = write_image_meta(&plan.layout)?;
@@ -1840,7 +1810,6 @@ mod tests {
             display_root: None,
             store: serde_json::json!({}),
             theme: crate::theme::ThemeSelection::Default,
-            raw_languages: vec!["python".to_string(), "r".to_string()],
             query_input: PathBuf::new(),
             query_theme: crate::theme::ThemeSelection::Default,
             query_store_path: PathBuf::new(),
@@ -2009,7 +1978,7 @@ mod tests {
         // Jupyter kernel passed in, deduplicated. This is what
         // `raw_chunk_langs` computes, so check the wrapper's binding against
         // that function's own output rather than a hand-pinned string list.
-        let expected_langs = raw_chunk_langs(&["bash"]);
+        let expected_langs = super::staging::raw_chunk_langs(&["bash"]);
         let binding = contents
             .lines()
             .find(|line| line.trim_start().starts_with("#let _raw-chunk-langs ="))

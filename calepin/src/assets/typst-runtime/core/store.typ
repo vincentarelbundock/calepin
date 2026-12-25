@@ -1,4 +1,4 @@
-#import "config.typ": _runtime-config
+#import "config.typ": _context-config
 #import "target.typ": _is-query
 #import "results.typ": _results-document
 
@@ -15,7 +15,7 @@
 }
 
 #let _snapshot(config: none) = {
-  let runtime-config = _runtime-config(bound: config)
+  let runtime-config = _context-config(bound: config)
   let store-path = runtime-config.at("store", default: none)
   if _is-query() and store-path != none and store-path != "" {
     json(store-path)

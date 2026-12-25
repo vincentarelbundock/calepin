@@ -28,6 +28,14 @@ IMPORT = (
 
 
 class NotebookTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.package = Path(temp.name) / "calepin"
+        script = ROOT / "scripts/make-typst-package.sh"
+        subprocess.run(["sh", script, CLI, cls.package], check=True)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -35,11 +43,11 @@ class NotebookTests(unittest.TestCase):
         self.record = self.root / ".calepin/paper/results.ipynb"
         self.shared = self.root / "shared.ipynb"
         self.packages = self.root / "packages"
-        for name, source in [
-            ("calepin/0.1.0", ROOT / "packages/calepin/0.1.0"),
-            ("calepin/0.2.0", ROOT / "packages/calepin/0.2.0"),
+        for version, source in [
+            ("0.1.0", ROOT / "packages/calepin/0.1.0"),
+            ("0.2.0", self.package),
         ]:
-            shutil.copytree(source, self.packages / "preview" / name)
+            shutil.copytree(source, self.packages / "preview/calepin" / version)
 
     def command(self, *args, error=None):
         env = dict(
@@ -177,6 +185,58 @@ plt.show()
             ],
             [],
         )
+
+    def test_package_example_compiles_with_and_without_calepin(self):
+        example = ROOT / "packages/calepin/0.2.0/tests/direct-typst.typ"
+        shutil.copyfile(example, self.root / "paper.typ")
+        self.command("typst", "compile", "paper.typ")
+        text = self.command("pdftotext", "paper.pdf", "-")
+        self.assertIn("shown unevaluated", " ".join(text.split()))
+        self.assertIn("print(42)", text)
+
+    def test_plain_typst_shows_saved_results(self):
+        header = '#import "@preview/calepin:0.2.0"\n'
+        source = """#show: calepin.document.with(results: path("paper.ipynb"))
+#calepin.setup(echo: false)
+See @fig-plot.
+```python
+#| label: fig-plot
+#| fig-caption: A plot
+import matplotlib.pyplot as plt
+_ = plt.plot([1, 3, 2])
+```
+#calepin.chunk("python", store-set: "n")[```
+n = 6 * 7
+print("computed", n)
+```]
+Stored #context calepin.store.get("n"), inline #calepin.inline("python", `n + 1`).
+#include "chapter.typ"
+"""
+        chapter = '#calepin.chunk("python")[```\nprint("in a", "chapter")\n```]\n'
+        paper = self.root / "paper.typ"
+        paper.write_text(header + source)
+        (self.root / "chapter.typ").write_text(header + chapter)
+
+        def words(name):
+            return self.command("pdftotext", name, "-").split()
+
+        self.command(CLI, "compile", "paper.typ", "calepin.pdf")
+        self.command(CLI, "export", "paper.typ")
+        shutil.rmtree(self.root / ".calepin")
+        self.command("typst", "compile", "paper.typ", "typst.pdf")
+        self.assertIn("computed 42", " ".join(words("typst.pdf")))
+        self.assertIn("in a chapter", " ".join(words("typst.pdf")))
+        self.assertEqual(words("typst.pdf"), words("calepin.pdf"))
+        # A result that belongs to other code is not shown.
+        paper.write_text(paper.read_text().replace("6 * 7", "6 * 8"))
+        self.command("typst", "compile", "paper.typ", "typst.pdf")
+        self.assertNotIn("computed", words("typst.pdf"))
+        # Without saved results the document still compiles and says why.
+        plain = source.replace('.with(results: path("paper.ipynb"))', "")
+        plain = plain.replace('#context calepin.store.get("n")', "nothing")
+        paper.write_text(header + plain)
+        self.command("typst", "compile", "paper.typ", "typst.pdf")
+        self.assertIn("shown unevaluated", " ".join(words("typst.pdf")))
 
     def test_image_outputs_are_not_execution_inputs(self):
         (

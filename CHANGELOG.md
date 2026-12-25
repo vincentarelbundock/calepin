@@ -10,6 +10,7 @@
 - Keep Jupyter display updates in the same chunk as the original display.
 - A Jupyter kernel that crashes while running a chunk now gives an error. Calepin used to wait forever.
 - Use `calepin export` to share saved results (it tells you when the notebook contains hidden code, hidden results or stored values) and `calepin.notebook` to read them in another document.
+- A document can show its saved results with plain Typst, without Calepin, Python or R. Run `calepin export`, then write `calepin.document.with(results: path("paper.ipynb"))`.
 - Read saved Jupyter and Calepin outputs in Typst without running the code.
 
 ## 0.0.67

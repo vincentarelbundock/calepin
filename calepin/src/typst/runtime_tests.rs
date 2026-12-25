@@ -201,31 +201,6 @@ fn write_runtime_writes_calepin_typ() {
 }
 
 #[test]
-fn typst_compile_preserves_runtime_module_compatibility_facades() {
-    skip_if_no_typst!();
-
-    let dir = tempdir_in_manifest("calepin-runtime-test-");
-    write_runtime(dir.path()).unwrap();
-    let input = dir.path().join("paper.typ");
-    let output = dir.path().join("paper.pdf");
-    std::fs::write(
-        &input,
-        r#"#import ".calepin/runtime/core/state.typ": _base-options, _call-defaults, pages
-#import ".calepin/runtime/notebook/render.typ": _html-themed-raw-block
-
-#assert(type(_base-options) == dictionary)
-#assert(type(_call-defaults) == dictionary)
-#assert(type(pages) == function)
-#assert(type(_html-themed-raw-block) == function)
-"#,
-    )
-    .unwrap();
-
-    typst_compile(dir.path(), &input, &output, &[]);
-    assert!(output.is_file());
-}
-
-#[test]
 fn typst_compile_html_resolves_site_root_assets_relative_to_nested_page() {
     skip_if_no_typst!();
 
@@ -2564,7 +2539,7 @@ fn typst_compile_root_facade_falls_back_to_active_notebook() {
     write_runtime(dir.path()).unwrap();
     let layout = crate::typst::testfixtures::layout(dir.path());
     write_stream_results(dir.path(), "greeting", "ACTIVE_RESULT_12345");
-    write_notebook_binding(&layout, &["python".to_string()]).unwrap();
+    write_notebook_binding(&layout).unwrap();
     publish_active_binding(&layout).unwrap();
 
     let input = dir.path().join("paper.typ");
@@ -2601,7 +2576,7 @@ fn typst_document_adapter_does_not_reprocess_explicit_chunk_body() {
     write_runtime(dir.path()).unwrap();
     let layout = crate::typst::testfixtures::layout(dir.path());
     write_stream_results(dir.path(), "greeting", "EXPLICIT_RESULT_12345");
-    write_notebook_binding(&layout, &["python".to_string()]).unwrap();
+    write_notebook_binding(&layout).unwrap();
     publish_active_binding(&layout).unwrap();
 
     let input = dir.path().join("paper.typ");
@@ -2635,7 +2610,7 @@ fn typst_compile_sys_inputs_override_active_notebook() {
     write_runtime(dir.path()).unwrap();
     let layout = crate::typst::testfixtures::layout(dir.path());
     write_stream_results(dir.path(), "greeting", "ACTIVE_RESULT_12345");
-    write_notebook_binding(&layout, &["python".to_string()]).unwrap();
+    write_notebook_binding(&layout).unwrap();
     publish_active_binding(&layout).unwrap();
     write_stream_results_at(
         &dir.path().join(".calepin/injected/results.ipynb"),
@@ -2685,8 +2660,8 @@ fn typst_compile_notebook_facade_ignores_different_active_notebook() {
     write_runtime(dir.path()).unwrap();
     write_stream_results_at(&paper.results_path, "greeting", "ACTIVE_RESULT_12345");
     write_stream_results_at(&other.results_path, "greeting", "BOUND_RESULT_67890");
-    write_notebook_binding(&paper, &["python".to_string()]).unwrap();
-    write_notebook_binding(&other, &["python".to_string()]).unwrap();
+    write_notebook_binding(&paper).unwrap();
+    write_notebook_binding(&other).unwrap();
     publish_active_binding(&paper).unwrap();
 
     let output = dir.path().join("other.pdf");

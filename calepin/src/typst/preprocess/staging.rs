@@ -129,6 +129,7 @@ fn write_wrapper(
     lines.push_str(&format!(
         "#let target() = if {RUNTIME_NS}._is-html() {{ \"html\" }} else {{ \"paged\" }}\n\n"
     ));
+    lines.push_str(&format!("#show: {RUNTIME_NS}._publish-config\n\n"));
     if let Some(generation) = expected_generation {
         lines.push_str(&format!(
             "#let _calepin-expected-generation = {}\n\

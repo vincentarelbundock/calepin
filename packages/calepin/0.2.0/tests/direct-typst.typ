@@ -19,7 +19,7 @@ Inline value: #calepin.inline("r", "x")
 
 #calepin.results("chunk-1")
 
-Store default: #calepin.store.at("get")("answer", default: "42")
+Store default: #context calepin.store.get("answer", default: "42")
 
 Pages: #str(calepin.pages().len())
 

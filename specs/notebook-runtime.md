@@ -23,24 +23,31 @@ calepin export paper.typ --output analysis.ipynb
 
 The destination defaults to `paper.ipynb`. Use the same project root, config, execution directory and overrides as the original build. Export reruns the Typst metadata query and checks for a complete, current record. It refuses missing, modified or stale results without running any computation. Export applies display-only changes to the verified snapshot in memory. It leaves the active watch files and cache untouched. Strict export rejects missing engines while allowing chunks with evaluation disabled. Use `--force` to replace an existing destination. Export includes hidden code, outputs and store values, and prints a note when there are any. Review them before sharing.
 
-### Package layout
+### One library
 
-The [reader directory](../calepin/src/assets/typst-runtime/reader) holds the only copy of the `notebook` module. It ships with the Rust crate, so a packaged crate builds without access to the rest of the repository. The CLI embeds the compiled reader for offline use. It exports `calepin.notebook` from the root and per-document facades.
+The [library](../calepin/src/assets/typst-runtime) is a single set of Typst files. The CLI embeds it and copies it to `.calepin/runtime`. The `calepin` package on Typst Universe contains the same files. Only `active.typ`, which says where to find saved results, differs between the two.
 
-`calepin` is the only package published to Typst Universe. [Version 0.2.0](../packages/calepin/0.2.0) keeps the static fallback of 0.1.0 and adds the `notebook` module. Its `reader` entry is a symbolic link to the reader directory, so copy the package with `cp -RL` to include the real files. The native CLI rewrites Calepin package imports to the bundled runtime as before.
-
-Version 0.2.0 is not published yet. To try it with plain Typst, run the following from the repository root.
-
-```sh
-mkdir -p target/typst-packages/local/calepin
-cp -RL packages/calepin/0.2.0 target/typst-packages/local/calepin/
-typst compile --package-path target/typst-packages report.typ
-```
-
-Place `analysis.ipynb` next to `report.typ` and use the local namespace.
+- In a project, the CLI passes the location of the current results through `sys.inputs`. Editor previews use the notebook that was rendered last.
+- With plain Typst, a document names its own results. A package can only open project files through a `path` value.
 
 ```typst
-#import "@local/calepin:0.2.0": notebook as nb
+#import "@preview/calepin:0.2.0"
+#show: calepin.document.with(results: path("paper.ipynb"))
+```
+
+Write that file with `calepin export paper.typ`. The document then shows the same figures, outputs and stored values with `typst compile paper.typ`, on a computer without Calepin, Python or R. A chunk whose code changed since the export shows no output. Without `results`, chunks appear as listings with a notice, and references to their figures still resolve. In plain Typst, `calepin.store.get` needs a `context`. Under Calepin, the results of the current build always win over `results`.
+
+`calepin` is the only package published to Typst Universe. Version 0.2.0 is not published yet. The CLI uses its own copy of the library whatever version a document imports, so a fix in the library reaches CLI users without a new package version. To try the package with plain Typst, run the following from the repository root.
+
+```sh
+make typst-package
+typst compile --package-path dist/typst report.typ
+```
+
+The `notebook` module reads any saved notebook. Place `analysis.ipynb` next to `report.typ`.
+
+```typst
+#import "@preview/calepin:0.2.0": notebook as nb
 #let analysis = nb.open(path("analysis.ipynb"))
 #nb.code(analysis, 0)
 #nb.output(analysis, 0)

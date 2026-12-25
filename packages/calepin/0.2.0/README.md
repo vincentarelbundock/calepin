@@ -4,17 +4,15 @@
 
 Calepin turns standard Typst documents into computational notebooks and static websites. Write prose, executable code chunks, and inline computations in a single `.typ` file; figures, tables, and numbers are computed at render time instead of pasted in by hand. Calepin supports Python, R, Julia, and shell code, along with diagram tools such as Mermaid, Graphviz, TikZ, and D2. It renders single documents to PDF or HTML, and builds entire websites, from a simple blog to a multi-section documentation site with themes, layouts, and navigation.
 
-## This package is a compatibility shim
+## Running code needs the Calepin application
 
-Typst deliberately sandboxes packages, so no Typst package can run Python, R, or any other external program by itself. Code execution requires the `calepin` command-line application, which is what users will want in most cases:
+No Typst package can run Python, R, or any other program. The `calepin` command-line application runs the code and saves the results:
 
 ```sh
 calepin compile paper.typ
 ```
 
-This package exists so that the *same document* also degrades gracefully when compiled with the plain `typst` application (the CLI, the web app, or a collaborator's machine without Calepin). In that case, nothing is executed: code chunks render as static highlighted listings, cross-references and page listings resolve to placeholders instead of breaking the compile, and a one-time banner explains that results are missing.
-
-When you compile with the `calepin` application, this shim is never loaded: the CLI transparently swaps the import below for its own generated runtime, and chunks execute for real.
+This package lets the *same document* compile with plain `typst`, for example in the web app or on the computer of a co-author who does not have Calepin.
 
 ## Minimal example
 
@@ -30,9 +28,23 @@ print(x * 2)
 ```
 ````
 
-The same import line works with both `typst compile` (static fallback) and `calepin compile` (executed results).
+## Show the results without Calepin
 
-To suppress the fallback banner under plain `typst`:
+Save the results next to the document:
+
+```sh
+calepin export paper.typ
+```
+
+Then name the file in the document:
+
+```typst
+#show: calepin.document.with(results: path("paper.ipynb"))
+```
+
+`typst compile paper.typ` now shows the same figures, tables and numbers. Run `calepin export paper.typ --force` again after changing the code. Until then, a chunk whose code changed shows no output. To read a stored value, write `#context calepin.store.get("name")`.
+
+Without `results`, code chunks appear as listings, references to their figures still resolve, and a notice explains that nothing was run. To hide the notice:
 
 ```typst
 #calepin.setup(fallback-warning: false)

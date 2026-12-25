@@ -1,5 +1,5 @@
 #import "../core/assets.typ": _image-meta-entry, _js-string-literal
-#import "../core/assets.typ": _resolve-asset-href, _resolve-asset-path
+#import "../core/assets.typ": _project-image, _resolve-asset-href, _resolve-asset-path
 #import "../core/css.typ": _css-size
 #import "../core/target.typ": _is-html, _is-query
 
@@ -259,7 +259,7 @@
     columns: fallback-columns,
     gutter: gap,
     ..entries.map(entry => {
-      let img = image(entry.path, width: 100%, alt: entry.alt)
+      let img = _project-image(entry.path, width: 100%, alt: entry.alt)
       if show-captions and entry.caption != none {
         let caption = entry.caption
         [#img #v(0.3em) #text(size: 0.8em, fill: luma(38%))[#caption]]

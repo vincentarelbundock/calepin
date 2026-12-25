@@ -1,11 +1,11 @@
-#import "../core/config.typ": _runtime-config
+#import "../core/config.typ": _context-config, _packaged
 #import "../core/results.typ": _result-chunk
 #import "../core/target.typ": _is-managed, _is-query
 #import "chunk-support.typ": _derive-label, _disable-raw-chunk-transforms, _without-raw-chunk-transforms
 #import "chunk-support.typ": _raw-node, _raw-text, _relocate-opts, _sync-auto-label-counter
 #import "code.typ": _html-themed-raw-block, _input-block
 #import "defaults.typ": _auto-inline-label-index, _base-options, _call-defaults
-#import "options.typ": _resolve-options-for
+#import "options.typ": _fallback-warning, _resolve-options-for
 #import "render.typ": _render-results, _results-hidden
 
 
@@ -283,6 +283,26 @@
   }
 }
 
+#let _warning-shown = state("calepin-warning-shown", false)
+
+// Said once per document, by the Typst package only. A project copy exists
+// because Calepin has run there.
+#let _not-executed-warning() = context {
+  if not _packaged or _is-managed() or _warning-shown.get() or not _fallback-warning() { return }
+  _warning-shown.update(true)
+  block(
+    width: 100%,
+    fill: rgb("#fff8d9"),
+    stroke: 0.5pt + rgb("#d8b94e"),
+    radius: 2pt,
+    inset: (x: 0.65em, y: 0.45em),
+  )[
+    #strong[Calepin warning:] This document was compiled directly with Typst, without saved results.
+    Code chunks are shown unevaluated. Run `calepin compile` to execute them. See
+    #link("https://vincentarelbundock.github.io/calepin")[vincentarelbundock.github.io/calepin].
+  ]
+}
+
 #let _emit-chunk(config, engine, body, fallback: _html-themed-raw-block, ..args) = context {
   _reject-unknown-chunk-arguments(args.named())
   let options = _call-defaults + args.named()
@@ -326,8 +346,9 @@
   } else {
     let code = _strip-qmd-header(_raw-text(body))
     let options = _resolve-options-for(options)
-    let runtime-config = _runtime-config(bound: config)
+    let runtime-config = _context-config(bound: config)
     let results-path = runtime-config.at("results", default: none)
+    let has-results = results-path != none and results-path != ""
     // The runtime parses only `#| label` from the fence header itself; the
     // remaining `#|` options are parsed during the query/execute pass and
     // stored in results.ipynb. Fold the display toggles back in so directives
@@ -448,7 +469,21 @@
           },
           source-code: code,
         )
-      } else if show-echo or results-path == none or results-path == "" {
+      } else if not has-results {
+        // Nothing has run. Keep references to this chunk resolvable.
+        _not-executed-warning()
+        let listed = not options.at("inline-output") and (show-echo or not _packaged)
+        if options.at("inline-output") {
+          box(raw("⟨" + engine + "⟩"))
+        } else if listed {
+          _listing-block(code, engine, label, crossref-labels, options)
+        }
+        _query-crossref-placeholders(
+          crossref-labels.filter(name => type(name) == str and not (listed and name.starts-with("lst-"))),
+          options,
+          body,
+        )
+      } else if show-echo {
         _listing-block(code, engine, label, crossref-labels, options)
       }
     }
@@ -511,6 +546,7 @@
   } else {
     panic("calepin.chunk: missing code block")
   }
+  if type(body) == str { body = raw(body) }
   _without-raw-chunk-transforms(() => _emit-chunk(config, engine, body, ..args.named()))
 }
 
@@ -606,7 +642,7 @@
     // Nothing to emit in the query pass; rendering happens during the render pass.
   } else {
     context {
-      let runtime-config = _runtime-config(bound: config)
+      let runtime-config = _context-config(bound: config)
       let results-path = runtime-config.at("results", default: none)
       if results-path != none and results-path != "" {
         let chunk = _result-chunk(label, config: runtime-config)

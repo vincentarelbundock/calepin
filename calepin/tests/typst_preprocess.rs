@@ -832,9 +832,7 @@ fn compile_config_asset_dir_writes_no_dot_calepin_directory() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(dir.path().join("_calepin/calepin.typ").exists());
-    assert!(dir.path().join("_calepin/active.typ").exists());
     assert!(dir.path().join("_calepin/tmp/calepin.typ").exists());
-    assert!(dir.path().join("_calepin/tmp/runtime-config.typ").exists());
     assert!(!dir.path().join(".calepin").exists());
 
     // Entry files are staged beside the document while it renders and removed
@@ -895,18 +893,13 @@ print(x + 1)
     );
     assert!(dir.path().join(".calepin/calepin.typ").exists());
     assert!(dir.path().join(".calepin/paper/calepin.typ").exists());
-    assert!(dir
-        .path()
-        .join(".calepin/paper/runtime-config.typ")
-        .exists());
 
-    // The entry file calepin generated must be independently valid Typst
-    // that resolves its own imports, not just something that happened to
-    // work as part of the compile above.
+    // The library files calepin generated must be valid on their own, not
+    // just as part of the compile above.
     let active_compile = Command::new("typst")
         .args([
             "compile",
-            ".calepin/active.typ",
+            ".calepin/paper/calepin.typ",
             "active-preview.pdf",
             "--root",
             ".",
@@ -916,7 +909,7 @@ print(x + 1)
         .expect("failed to compile the generated entry file with Typst");
     assert!(
         active_compile.status.success(),
-        "generated .calepin/active.typ failed to compile standalone:\n{}",
+        "generated .calepin/paper/calepin.typ failed to compile standalone:\n{}",
         String::from_utf8_lossy(&active_compile.stderr)
     );
 
@@ -1215,8 +1208,8 @@ print("computed", 6 * 7)
     // back before Calepin has a chance to rewrite them.
     for artifact in [
         "paper/results.ipynb",
-        "paper/runtime-config.typ",
-        "active.typ",
+        "paper/calepin.typ",
+        "runtime/active.typ",
     ] {
         for damaged in [&b""[..], &[0u8; 64][..]] {
             std::fs::write(dir.path().join(".calepin").join(artifact), damaged).unwrap();
