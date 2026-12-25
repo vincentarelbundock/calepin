@@ -25,23 +25,19 @@
 #let inline = chunks.inline
 #let results = chunks.results
 #let store = storemod
-// The staged source rewrite calls the runtime in place of the fence it
-// replaced, and a block this document does not run takes `_fenced-chunk`'s
-// default fallback: Calepin renders it itself, with Calepin's palette.
-//
-// It used to be handed back as the untouched raw element instead, so that a
-// package such as codly claimed it and styled it. Keeping Calepin's own rules
-// off that element needed a flag flipped around where the element sits, not
-// around the call that emits it, because a show rule runs at layout time. A
-// flag read by position cannot settle: the position is what the layout is
-// still deciding, so the document never converged and Typst fell back to
-// whatever its fifth attempt held. Rendering the block here costs the codly
-// hand-off and buys a document that converges.
-#let _fenced-chunk = (engine, it) => chunks._fenced-chunk(
-  none,
-  engine,
-  it,
-)
+// Calepin puts these calls around the fences of the documents it compiles.
+// `lang` is the full tag, because Typst reads `julia-1.2` as `julia-1`. A label
+// written after a fence becomes the chunk's label.
+#let _fence(lang, it, label: none) = {
+  let header = if label == none { () } else { ("#| label: " + repr(label),) }
+  raw((..header, it.text).join("\n"), block: true, lang: lang)
+}
+// A block that this document does not run is rendered here, with Calepin's
+// palette. Handing it back untouched, for a package such as codly to style,
+// needs a flag that depends on layout, and such a document never converges.
+#let _fenced-chunk(engine, it, label: none) = {
+  chunks._fenced-chunk(none, engine, _fence(engine, it, label: label))
+}
 #let elements = elementmod
 
 // A reference to a panel reports both numbers: `@fig-x-2` reads "Figure 1b",

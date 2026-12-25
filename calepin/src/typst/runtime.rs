@@ -185,7 +185,7 @@ pub(crate) fn publish_active_binding(layout: &LayoutPaths) -> Result<PathBuf> {
     Ok(active)
 }
 
-fn typst_string(value: &str) -> String {
+pub(crate) fn typst_string(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
         match character {
