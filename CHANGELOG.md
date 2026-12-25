@@ -6,6 +6,7 @@
 - `calepin compile` and `calepin watch` can use less memory for large outputs, especially hidden results and multiline text.
 - Compiling is faster, especially for short documents.
 - Websites with `search = "pagefind"` build much faster after an edit when their pages hold large images, and search downloads less data. The search index no longer includes the data of embedded images.
+- The sample photo in new websites is ten times smaller. In a new site with the `academic` theme, the blog page goes from 4.2 MB to 0.5 MB.
 - Overlapping builds of the same document or website now wait for each other. You can still compile or export a document while `calepin watch` is running.
 - Entries of `calepin.pages()` now have a `thumbnail` field with the first visible figure of each page.
 - Hiding code or results on a website page now takes effect without rerunning the page.
