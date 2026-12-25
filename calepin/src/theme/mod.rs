@@ -12,7 +12,9 @@ mod notebook;
 
 pub(crate) use bundle::{builtin_names, eject_builtin_to, ThemeManifest};
 pub use html::{resolve_explicit_site_html_entry, resolve_html_entry, HtmlEntry, HtmlScope};
-pub use notebook::{notebook_source, NotebookSource, NotebookTemplateContext};
+#[cfg(test)]
+pub use notebook::NotebookSource;
+pub use notebook::{notebook_source, NotebookTemplateContext};
 
 pub const DEFAULT_THEME_NAME: &str = "calepin";
 

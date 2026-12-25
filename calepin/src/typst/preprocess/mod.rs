@@ -1,53 +1,50 @@
 mod fingerprint;
 mod image_meta;
+mod missing_tools;
 mod staging;
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::config::{CalepinConfig, ExecutablePaths};
-use crate::typst::execute::{EnginePool, ExecutionConfig};
+use crate::typst::compile::evaluation_args;
+use crate::typst::execute::{is_documented_engine, EnginePool, ExecutionConfig};
 use crate::typst::introspect::preprocess_metadata;
-use crate::typst::io::{ensure_parent, write_durably_if_changed, write_if_changed};
-use crate::typst::model::{
-    ChunkResultDocument, ChunkSpec, ChunkStatus, EngineName, LayoutPaths, ResultsDocument,
-    RESULT_SCHEMA_VERSION,
-};
+use crate::typst::io::{ensure_parent, write_if_changed};
+use crate::typst::model::{ChunkResultDocument, ChunkSpec, ChunkStatus, EngineName, LayoutPaths};
 use crate::typst::paths::{
     artifact_reference, project_relative_path, resolve_layout, resolve_layout_in_dir, slash_path,
-    CALEPIN_DIR,
+    CALEPIN_DIR, RENDER_ENTRY,
 };
 use crate::typst::query::{parse_chunks_with_warnings, parse_setup_config};
 use crate::typst::results::{
-    build_results_document_with_store, refresh_cached_results_metadata, write_results,
+    build_results_document_with_store, updated_record, write_record, write_results,
 };
 use crate::typst::runtime::{
     write_notebook_binding, write_runtime_with_syntax_theme, write_runtime_with_syntax_theme_in_dir,
 };
-use crate::typst::source_rewrite::write_staged_source;
+use crate::typst::session::{sweep_abandoned_entries, BuildLock, PrivateEntries};
 use crate::typst::sync::write_page_sync;
 use crate::typst::version::assert_supported_typst;
 use crate::utils::progress::Progress;
 
 const PAGE_META_FILE: &str = "page-meta.json";
 const EXPANSION_MANIFEST_FILE: &str = "expansion.json";
-const EXPANSION_MANIFEST_SCHEMA: u8 = 1;
+const EXPANSION_MANIFEST_SCHEMA: u8 = 4;
 
-use fingerprint::{
-    preprocess_cache_hit, preprocess_fingerprint, write_preprocess_fingerprint,
-    ExecutionFingerprintInputs,
-};
-use image_meta::write_image_meta;
-use staging::{
-    notebook_template_context, raw_chunk_langs, write_query_wrapper, write_render_wrapper,
-};
+use fingerprint::{preprocess_fingerprint, ExecutionFingerprintInputs};
+use image_meta::{drop_outputs, execution_images, write_image_meta, ImageMetaDocument};
+use missing_tools::{missing_tools, tool_appeared, MissingTools};
+use staging::EntryWriter;
 
-pub(crate) use image_meta::image_meta_relative_path;
+pub(crate) use image_meta::{image_meta_relative_path, is_whole_image};
 
 #[derive(Debug, Clone)]
 pub struct PreprocessOptions {
@@ -73,8 +70,18 @@ pub struct PreprocessOptions {
     pub asset_dir: Option<PathBuf>,
     /// `key=value` config overrides from the CLI (`--set`).
     pub config_overrides: Vec<String>,
+    /// Arguments for Typst. Some of them can change which chunks there are.
+    pub typst_args: Vec<String>,
     /// Re-execute chunks even when the preprocessing fingerprint matches.
     pub force: bool,
+    /// What this run will render: a file or page template, or a site's output
+    /// directory. Images found there are not inputs to the chunks.
+    pub output: Option<PathBuf>,
+    /// Generated files of this process only, when it runs beside other builds.
+    pub entries: Option<Arc<PrivateEntries>>,
+    /// Wait for other builds of this document, and hold them off until the
+    /// output is dropped. A website build holds one lock for all its pages.
+    pub lock: bool,
 }
 
 #[derive(Debug)]
@@ -84,6 +91,7 @@ pub struct PreprocessOutput {
     pub theme: crate::theme::ThemeSelection,
     /// Completed document store, reused by the HTML theme step.
     pub store: serde_json::Value,
+    pub lock: Option<BuildLock>,
 }
 
 #[derive(Debug)]
@@ -102,17 +110,23 @@ pub struct PreprocessPlan {
     display_root: Option<PathBuf>,
     store: serde_json::Value,
     theme: crate::theme::ThemeSelection,
-    raw_languages: Vec<String>,
     query_input: PathBuf,
     query_theme: crate::theme::ThemeSelection,
     query_store_path: PathBuf,
     results_input: String,
     store_input: String,
+    forwarded: Vec<String>,
     setup_config: crate::typst::query::SetupConfig,
     initializers: serde_json::Map<String, serde_json::Value>,
-    staged_input: PathBuf,
-    runtime_import: String,
+    entry: EntryWriter,
     page_meta: Option<Value>,
+    image_meta: ImageMetaDocument,
+    output: Option<PathBuf>,
+    /// Set once the saved results are known to match this plan.
+    cached: Option<ValidatedSnapshot>,
+    /// Keeps the entry files in place for as long as the plan uses them.
+    _entries: Option<Arc<PrivateEntries>>,
+    lock: Option<BuildLock>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -120,9 +134,17 @@ struct ExpansionManifest {
     schema: u8,
     fingerprint: u64,
     generation: String,
+    record_hash: u64,
+    /// Hashes of the images the chunks could read, taken after they ran so
+    /// that a chunk's own images do not count as changes.
+    images: BTreeMap<String, String>,
+    /// Root-relative locations this document has been rendered to.
+    outputs: BTreeSet<String>,
     completed_store: serde_json::Map<String, Value>,
     stabilized_chunks: Vec<ChunkSpec>,
-    writers: std::collections::BTreeMap<String, String>,
+    writers: BTreeMap<String, String>,
+    /// Engines that did not run because a tool was missing.
+    missing: MissingTools,
 }
 
 pub fn preprocess_cached(options: PreprocessOptions) -> Result<PreprocessOutput> {
@@ -141,10 +163,8 @@ pub fn preprocess_plan_cache_hit(plan: &mut PreprocessPlan) -> Result<bool> {
     if plan.force {
         return Ok(false);
     }
-    if !preprocess_cache_hit(&plan.layout, plan.fingerprint)? {
-        return Ok(false);
-    }
-    apply_expansion_cache(plan)
+    plan.cached = validated_snapshot(plan, CacheUse::Compile)?;
+    Ok(plan.cached.is_some())
 }
 
 pub fn preprocess_plan_chunk_count(plan: &PreprocessPlan) -> usize {
@@ -156,26 +176,81 @@ pub fn preprocess_plan_into_chunks(plan: PreprocessPlan) -> Vec<ChunkSpec> {
     plan.chunks
 }
 
-pub fn preprocess_cached_output(plan: PreprocessPlan) -> PreprocessOutput {
-    PreprocessOutput {
+/// Finish a plan whose saved results are current. Display options may have
+/// changed since they were saved, so bring the record up to date first.
+pub fn refresh_cached_preprocess_output(mut plan: PreprocessPlan) -> Result<PreprocessOutput> {
+    let ValidatedSnapshot {
+        bytes,
+        mut manifest,
+    } = plan
+        .cached
+        .take()
+        .context("the saved results were not checked against this plan")?;
+    if let Some((bytes, generation)) = updated_record(&bytes, &plan.chunks)? {
+        write_record(&plan.layout, &bytes)?;
+        manifest.record_hash = xxh3_64(&bytes);
+        manifest.generation = generation;
+    }
+    write_manifest(&plan.layout, &manifest)?;
+    warn_about_missing_tools(&plan.chunks, &manifest.missing);
+    write_final_render_wrapper(&mut plan, &manifest.generation)?;
+    let _ = fs::remove_file(&plan.query_store_path);
+    write_notebook_binding(&plan.layout)?;
+    if !plan.quiet && plan.status {
+        eprintln!("[cache] {}", display_input(&plan));
+    }
+    Ok(PreprocessOutput {
         layout: plan.layout,
         executables: plan.executables,
         theme: plan.theme,
         store: plan.store,
-    }
-}
-
-pub fn refresh_cached_preprocess_output(plan: PreprocessPlan) -> Result<PreprocessOutput> {
-    refresh_cached_results_metadata(&plan.layout.results_path, &plan.chunks)?;
-    let _ = fs::remove_file(&plan.query_store_path);
-    write_notebook_binding(&plan.layout, &plan.raw_languages)?;
-    if !plan.quiet && plan.status {
-        eprintln!("[cache] {}", display_input(&plan));
-    }
-    Ok(preprocess_cached_output(plan))
+        lock: plan.lock,
+    })
 }
 
 pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessPlan> {
+    prepare_plan(options, false)
+}
+
+/// The saved results as a notebook to share. Nothing runs, and the files of
+/// other processes stay as they are.
+pub fn export_snapshot(options: PreprocessOptions, target: &Path) -> Result<Vec<u8>> {
+    let mut plan = prepare_plan(options, true)?;
+    if let Ok(destination) = target.canonicalize() {
+        anyhow::ensure!(
+            destination != plan.layout.results_path.canonicalize()?,
+            "cannot overwrite the managed notebook with an export"
+        );
+    }
+    let snapshot = validated_snapshot(&mut plan, CacheUse::Export)?.context(STALE_EXPORT)?;
+    // Never reopen the live notebook. A watcher may already have replaced it.
+    let updated = updated_record(&snapshot.bytes, &plan.chunks)?;
+    Ok(updated.map_or(snapshot.bytes, |(bytes, _)| bytes))
+}
+
+/// The first build gave the reason. Without a reminder, the next ones would look
+/// complete. A language that Calepin does not document is usually only shown.
+fn warn_about_missing_tools(chunks: &[ChunkSpec], missing: &MissingTools) {
+    for engine in missing.keys() {
+        if !is_documented_engine(&EngineName::from_name(engine)) {
+            continue;
+        }
+        let labels: Vec<String> = chunks
+            .iter()
+            .filter(|chunk| chunk.exec_options.eval && chunk.engine.as_str() == engine)
+            .map(|chunk| format!("`{}`", chunk.label))
+            .collect();
+        cwarn!(
+            "no results for {} because a tool of engine `{engine}` is missing. After you install it, use `--force` if this warning stays.",
+            labels.join(", ")
+        );
+    }
+}
+
+const STALE_EXPORT: &str =
+    "missing, modified or stale notebook. Run `calepin compile` with the same options first";
+
+fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPlan> {
     let initial_layout = resolve_layout(&options.input, options.root.as_deref())?;
     let config = CalepinConfig::load_with_overrides(
         &initial_layout.root,
@@ -209,15 +284,34 @@ pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessP
     } else {
         resolve_layout_in_dir(&options.input, options.root.as_deref(), asset_dir)?
     };
-    if asset_dir == Path::new(CALEPIN_DIR) {
+    if let Some(entries) = &options.entries {
+        layout.entry_stem = entries.stem().to_string();
+    }
+    let lock = if options.lock {
+        BuildLock::acquire(&layout.artifact_dir, &layout.input_rel)?
+    } else {
+        None
+    };
+    if options.lock || options.entries.is_some() {
+        sweep_abandoned_entries(&layout.work_dir);
+    }
+    if export {
+        anyhow::ensure!(layout.results_path.is_file(), STALE_EXPORT);
+    } else if asset_dir == Path::new(CALEPIN_DIR) {
         write_runtime_with_syntax_theme(&layout.root, &html_syntax_theme)?;
     } else {
         write_runtime_with_syntax_theme_in_dir(&layout.root, asset_dir, &html_syntax_theme)?;
     }
     let runtime_import = format!("/{}/calepin.typ", slash_path(asset_dir));
-    crate::typst::paths::sweep_stale_entry_files(&layout);
-    let staged_input = write_staged_source(&layout, &runtime_import)?;
-    let image_meta = write_image_meta(&layout)?;
+    if options.entries.is_none() {
+        crate::typst::paths::sweep_stale_entry_files(&layout);
+    }
+    let entry = EntryWriter::new(&layout, runtime_import)?;
+    let image_meta = if export {
+        image_meta::current_image_meta(&layout)?
+    } else {
+        write_image_meta(&layout)?
+    };
     // Metadata collection runs before the final target is known. The query pass
     // includes the same staged source as the render pass; document-level HTML
     // must be guarded by target checks so paged/query passes never evaluate
@@ -234,42 +328,36 @@ pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessP
         .or_else(|| config_theme.clone())
         .unwrap_or_else(|| options.fallback_theme.clone());
     let external_store = resolve_store(&config.store, &serde_json::Map::new())?;
-    let mut query_input = write_store_aware_query_wrapper(
-        &layout,
-        &runtime_import,
-        &staged_input,
-        &pre_query_theme,
-        &external_store,
-    )?;
+    let mut query_input = entry.write_query(&layout, &pre_query_theme, &external_store)?;
     let results_input = artifact_reference(&layout.root, &layout.results_path)?;
-    let query_store_path = layout.artifact_path("query-store.json");
+    let query_store_path = match &options.entries {
+        Some(entries) => entries.query_store(),
+        None => layout.artifact_path("query-store.json"),
+    };
     ensure_parent(&query_store_path)?;
     write_if_changed(&query_store_path, serde_json::to_vec(&external_store)?)?;
     let store_input = artifact_reference(&layout.root, &query_store_path)?;
+    let forwarded = evaluation_args(&options.typst_args);
     let mut metadata = preprocess_metadata(
         &config.executables.typst,
         &layout,
         &query_input,
         &results_input,
         &store_input,
+        &forwarded,
     )?;
     let initializers = parse_typst_initializers(&metadata.store_initializer_queries)?;
     let store = merge_initial_store(external_store, &initializers, &options.config_overrides)?;
     write_if_changed(&query_store_path, serde_json::to_vec(&store)?)?;
     if !initializers.is_empty() {
-        query_input = write_store_aware_query_wrapper(
-            &layout,
-            &runtime_import,
-            &staged_input,
-            &pre_query_theme,
-            &store,
-        )?;
+        query_input = entry.write_query(&layout, &pre_query_theme, &store)?;
         metadata = preprocess_metadata(
             &config.executables.typst,
             &layout,
             &query_input,
             &results_input,
             &store_input,
+            &forwarded,
         )?;
         let repeated = parse_typst_initializers(&metadata.store_initializer_queries)?;
         if repeated != initializers {
@@ -278,7 +366,9 @@ pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessP
             ));
         }
     }
-    write_page_meta(&layout, metadata.page_meta.as_ref())?;
+    if !export {
+        write_page_meta(&layout, metadata.page_meta.as_ref())?;
+    }
     let setup_config = parse_setup_config(&metadata.setup_json)?;
     let setup_config = setup_config.unwrap_or_default();
     let parsed_chunks = merge_chunk_parse_results(
@@ -299,19 +389,6 @@ pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessP
         }
     }
 
-    // Collect unique Jupyter kernel names so the render wrapper gets their show rules.
-    let jupyter_kernels: std::collections::BTreeSet<&str> = chunks
-        .iter()
-        .filter_map(|c| {
-            if let EngineName::Jupyter(k) = &c.engine {
-                Some(k.as_str())
-            } else {
-                None
-            }
-        })
-        .collect();
-    let kernel_names = jupyter_kernels.iter().copied().collect::<Vec<_>>();
-    let raw_languages = raw_chunk_langs(&kernel_names);
     let effective_theme = options
         .theme
         .clone()
@@ -320,7 +397,7 @@ pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessP
         .unwrap_or_else(|| options.fallback_theme.clone());
     // Query passes use a separate wrapper. Keep the active render wrapper
     // untouched until results and the completed store are ready to publish.
-    layout.render_input = layout.entry_relative_path("wrapper.typ");
+    layout.render_input = layout.entry_relative_path(RENDER_ENTRY);
 
     let cwd = resolve_execute_dir(
         options.execute_dir.as_deref(),
@@ -339,7 +416,6 @@ pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessP
         },
         &effective_theme,
         asset_dir,
-        image_meta.signature()?,
     )?;
 
     Ok(PreprocessPlan {
@@ -357,47 +433,22 @@ pub fn prepare_preprocess_plan(options: PreprocessOptions) -> Result<PreprocessP
         display_root: options.display_root,
         store,
         theme: effective_theme,
-        raw_languages,
         query_input,
         query_theme: pre_query_theme,
         query_store_path,
         results_input,
         store_input,
+        forwarded,
         setup_config,
         initializers,
-        staged_input,
-        runtime_import,
+        entry,
         page_meta: metadata.page_meta,
+        image_meta,
+        output: options.output,
+        cached: None,
+        _entries: options.entries,
+        lock,
     })
-}
-
-fn write_store_aware_query_wrapper(
-    layout: &LayoutPaths,
-    runtime_import: &str,
-    staged_input: &Path,
-    theme: &crate::theme::ThemeSelection,
-    store: &Value,
-) -> Result<PathBuf> {
-    let context = notebook_template_context(layout, staged_input, None, store.clone())?;
-    let query_theme = crate::theme::notebook_source(theme, &context)?;
-    write_query_wrapper(
-        layout,
-        runtime_import,
-        if query_theme.is_some() {
-            None
-        } else {
-            Some(staged_input)
-        },
-        query_theme.as_ref(),
-    )
-}
-
-fn completed_generation(
-    fingerprint: u64,
-    store: &serde_json::Map<String, Value>,
-) -> Result<String> {
-    let store_hash = xxh3_64(&serde_json::to_vec(store)?);
-    Ok(format!("{fingerprint:016x}-{store_hash:016x}"))
 }
 
 fn expansion_manifest_path(layout: &LayoutPaths) -> PathBuf {
@@ -407,18 +458,53 @@ fn expansion_manifest_path(layout: &LayoutPaths) -> PathBuf {
 fn write_expansion_manifest(
     plan: &PreprocessPlan,
     generation: &str,
+    record_hash: u64,
     completed_store: &serde_json::Map<String, Value>,
+    missing: MissingTools,
 ) -> Result<()> {
+    let saved = read_expansion_manifest(&plan.layout);
+    let outputs = known_outputs(plan, saved.map(|saved| saved.outputs).unwrap_or_default());
+    let images = plan_images(plan, &plan.chunks, &outputs)?;
     let manifest = ExpansionManifest {
         schema: EXPANSION_MANIFEST_SCHEMA,
         fingerprint: plan.fingerprint,
         generation: generation.to_string(),
+        record_hash,
+        images,
+        outputs,
         completed_store: completed_store.clone(),
         stabilized_chunks: plan.chunks.clone(),
         writers: writer_provenance(&plan.chunks),
+        missing,
     };
-    let bytes = serde_json::to_vec_pretty(&manifest)?;
-    write_if_changed(expansion_manifest_path(&plan.layout).as_path(), bytes)
+    write_manifest(&plan.layout, &manifest)
+}
+
+/// Everything earlier runs rendered to, plus this run's own output.
+fn known_outputs(plan: &PreprocessPlan, mut saved: BTreeSet<String>) -> BTreeSet<String> {
+    if let Some(output) = &plan.output {
+        saved.insert(image_meta::root_relative(&plan.layout, output));
+    }
+    saved
+}
+
+fn plan_images(
+    plan: &PreprocessPlan,
+    chunks: &[ChunkSpec],
+    outputs: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
+    let mut images = execution_images(&plan.image_meta, &plan.layout, &plan.cwd, chunks)?;
+    drop_outputs(&mut images, outputs);
+    Ok(images)
+}
+
+/// Written last: until the manifest matches the record, the next run executes
+/// the chunks again.
+fn write_manifest(layout: &LayoutPaths, manifest: &ExpansionManifest) -> Result<()> {
+    write_if_changed(
+        &expansion_manifest_path(layout),
+        serde_json::to_vec_pretty(manifest)?,
+    )
 }
 
 fn read_expansion_manifest(layout: &LayoutPaths) -> Option<ExpansionManifest> {
@@ -428,29 +514,38 @@ fn read_expansion_manifest(layout: &LayoutPaths) -> Option<ExpansionManifest> {
 
 fn restore_initial_query_state(plan: &mut PreprocessPlan) -> Result<()> {
     write_if_changed(&plan.query_store_path, serde_json::to_vec(&plan.store)?)?;
-    plan.query_input = write_store_aware_query_wrapper(
-        &plan.layout,
-        &plan.runtime_import,
-        &plan.staged_input,
-        &plan.query_theme,
-        &plan.store,
-    )?;
+    plan.query_input = plan
+        .entry
+        .write_query(&plan.layout, &plan.query_theme, &plan.store)?;
     Ok(())
 }
 
-fn apply_expansion_cache(plan: &mut PreprocessPlan) -> Result<bool> {
-    let Some(manifest) = read_expansion_manifest(&plan.layout) else {
-        return Ok(false);
+#[derive(Debug)]
+struct ValidatedSnapshot {
+    bytes: Vec<u8>,
+    manifest: ExpansionManifest,
+}
+
+enum CacheUse {
+    Compile,
+    Export,
+}
+
+fn validated_snapshot(
+    plan: &mut PreprocessPlan,
+    usage: CacheUse,
+) -> Result<Option<ValidatedSnapshot>> {
+    let Some(mut manifest) = read_expansion_manifest(&plan.layout) else {
+        return Ok(None);
     };
     if manifest.schema != EXPANSION_MANIFEST_SCHEMA || manifest.fingerprint != plan.fingerprint {
-        return Ok(false);
+        return Ok(None);
+    }
+    if tool_appeared(&manifest.missing, &plan.executables) {
+        return Ok(None);
     }
     if crate::typst::store::validate_store(&manifest.completed_store).is_err() {
-        return Ok(false);
-    }
-    let expected_generation = completed_generation(plan.fingerprint, &manifest.completed_store)?;
-    if manifest.generation != expected_generation {
-        return Ok(false);
+        return Ok(None);
     }
 
     // Dynamic store expansion (`calepin.store.set()` declarations plus chunks
@@ -475,10 +570,8 @@ fn apply_expansion_cache(plan: &mut PreprocessPlan) -> Result<bool> {
             &plan.query_store_path,
             serde_json::to_vec(&manifest.completed_store)?,
         )?;
-        plan.query_input = write_store_aware_query_wrapper(
+        plan.query_input = plan.entry.write_query(
             &plan.layout,
-            &plan.runtime_import,
-            &plan.staged_input,
             &plan.query_theme,
             &Value::Object(manifest.completed_store.clone()),
         )?;
@@ -488,11 +581,12 @@ fn apply_expansion_cache(plan: &mut PreprocessPlan) -> Result<bool> {
             &plan.query_input,
             &plan.results_input,
             &plan.store_input,
+            &plan.forwarded,
         )?;
         let repeated = parse_typst_initializers(&metadata.store_initializer_queries)?;
         if repeated != plan.initializers {
             restore_initial_query_state(plan)?;
-            return Ok(false);
+            return Ok(None);
         }
         let setup_config = parse_setup_config(&metadata.setup_json)?.unwrap_or_default();
         let parsed = merge_chunk_parse_results(
@@ -524,43 +618,49 @@ fn apply_expansion_cache(plan: &mut PreprocessPlan) -> Result<bool> {
             .any(|(current, cached)| !same_executed_chunk(current, cached))
     {
         restore_initial_query_state(plan)?;
-        return Ok(false);
+        return Ok(None);
     }
     if writer_provenance(&parsed_chunks) != manifest.writers {
         restore_initial_query_state(plan)?;
-        return Ok(false);
+        return Ok(None);
     }
 
-    let results = fs::read_to_string(&plan.layout.results_path)
+    manifest.outputs = known_outputs(plan, manifest.outputs);
+    drop_outputs(&mut manifest.images, &manifest.outputs);
+    if plan_images(plan, &parsed_chunks, &manifest.outputs)? != manifest.images {
+        restore_initial_query_state(plan)?;
+        return Ok(None);
+    }
+
+    // Calepin wrote the record and its hash together, so matching bytes need
+    // no further inspection.
+    let bytes = fs::read(&plan.layout.results_path)
         .ok()
-        .and_then(|text| serde_json::from_str::<ResultsDocument>(&text).ok());
-    let Some(results) = results else {
+        .filter(|bytes| xxh3_64(bytes) == manifest.record_hash);
+    let Some(bytes) = bytes else {
         restore_initial_query_state(plan)?;
-        return Ok(false);
+        return Ok(None);
     };
-    if results.schema != RESULT_SCHEMA_VERSION
-        || results.generation != manifest.generation
-        || results.store != manifest.completed_store
-        || results.chunks.len() != parsed_chunks.len()
-        || parsed_chunks
-            .iter()
-            .any(|chunk| !results.chunks.contains_key(&chunk.label))
-    {
-        restore_initial_query_state(plan)?;
-        return Ok(false);
+    if crate::cli::is_strict() && !manifest.missing.is_empty() {
+        // Running the code again gives the error with its reason.
+        if matches!(usage, CacheUse::Compile) {
+            restore_initial_query_state(plan)?;
+            return Ok(None);
+        }
+        let engines: Vec<&str> = manifest.missing.keys().map(String::as_str).collect();
+        anyhow::bail!(
+            "chunks did not run because a tool was missing, for engine `{}`",
+            engines.join("`, `")
+        );
     }
-
     plan.chunks = parsed_chunks;
-    plan.store = Value::Object(manifest.completed_store);
+    plan.store = Value::Object(manifest.completed_store.clone());
     plan.setup_config = setup_config;
     plan.page_meta = page_meta;
-    plan.raw_languages = raw_languages_for_chunks(&plan.chunks);
-    write_final_render_wrapper(plan, &manifest.generation)?;
-    let _ = fs::remove_file(&plan.query_store_path);
-    Ok(true)
+    Ok(Some(ValidatedSnapshot { bytes, manifest }))
 }
 
-fn writer_provenance(chunks: &[ChunkSpec]) -> std::collections::BTreeMap<String, String> {
+fn writer_provenance(chunks: &[ChunkSpec]) -> BTreeMap<String, String> {
     chunks
         .iter()
         .flat_map(|chunk| {
@@ -573,44 +673,13 @@ fn writer_provenance(chunks: &[ChunkSpec]) -> std::collections::BTreeMap<String,
         .collect()
 }
 
-fn raw_languages_for_chunks(chunks: &[ChunkSpec]) -> Vec<String> {
-    let kernels = chunks
-        .iter()
-        .filter_map(|chunk| match &chunk.engine {
-            EngineName::Jupyter(kernel) => Some(kernel.as_str()),
-            _ => None,
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    raw_chunk_langs(&kernels.into_iter().collect::<Vec<_>>())
-}
-
 fn write_final_render_wrapper(plan: &mut PreprocessPlan, generation: &str) -> Result<()> {
-    let context = notebook_template_context(
+    plan.layout.render_input = plan.entry.write_render(
         &plan.layout,
-        &plan.staged_input,
-        plan.page_meta.clone(),
-        plan.store.clone(),
-    )?;
-    let theme = crate::theme::notebook_source(&plan.theme, &context)?;
-    let kernels = plan
-        .chunks
-        .iter()
-        .filter_map(|chunk| match &chunk.engine {
-            EngineName::Jupyter(kernel) => Some(kernel.as_str()),
-            _ => None,
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    plan.layout.render_input = write_render_wrapper(
-        &plan.layout,
-        &plan.runtime_import,
-        if theme.is_some() {
-            None
-        } else {
-            Some(&plan.staged_input)
-        },
-        &kernels.into_iter().collect::<Vec<_>>(),
-        theme.as_ref(),
-        Some(generation),
+        &plan.theme,
+        plan.page_meta.as_ref().unwrap_or(&Value::Null),
+        &plan.store,
+        generation,
     )?;
     Ok(())
 }
@@ -783,10 +852,6 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         .prefix("calepin-figures-")
         .tempdir()
         .context("failed to create temporary figures directory")?;
-    let staged_figures_dir = staged.path().join("figures");
-    std::fs::create_dir_all(&staged_figures_dir)
-        .with_context(|| format!("failed to create {}", staged_figures_dir.display()))?;
-
     ensure_execute_dir(&plan.cwd)?;
     let execution_config = ExecutionConfig {
         cwd: plan.cwd.clone(),
@@ -824,7 +889,7 @@ pub fn execute_preprocess_plan_with_chunk_progress(
                 chunk.label
             ));
         }
-        let result = execute_chunk_live(&mut pool, &chunk, &staged_figures_dir, &plan.layout)?;
+        let result = pool.execute_chunk(&chunk, staged.path())?;
         if let Some(progress) = &progress {
             progress.inc(1);
         }
@@ -839,10 +904,8 @@ pub fn execute_preprocess_plan_with_chunk_progress(
                 &plan.query_store_path,
                 serde_json::to_vec(&Value::Object(pool.store().clone()))?,
             )?;
-            plan.query_input = write_store_aware_query_wrapper(
+            plan.query_input = plan.entry.write_query(
                 &plan.layout,
-                &plan.runtime_import,
-                &plan.staged_input,
                 &plan.query_theme,
                 &Value::Object(pool.store().clone()),
             )?;
@@ -852,6 +915,7 @@ pub fn execute_preprocess_plan_with_chunk_progress(
                 &plan.query_input,
                 &plan.results_input,
                 &plan.store_input,
+                &plan.forwarded,
             )?;
             let repeated = parse_typst_initializers(&metadata.store_initializer_queries)?;
             if repeated != plan.initializers {
@@ -898,10 +962,17 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         }
     }
 
+    // A stored value can change how an earlier chunk is displayed, so take the
+    // options from the final plan.
     let chunk_results = chunk_results
         .into_iter()
-        .map(|result| {
-            result.context("chunk execution produced no result; this indicates a planner bug")
+        .zip(&plan.chunks)
+        .map(|(result, chunk)| {
+            let mut result = result
+                .context("chunk execution produced no result; this indicates a planner bug")?;
+            result.display_options = chunk.display_options.clone();
+            result.crossref_labels = chunk.crossref_labels.clone();
+            Ok(result)
         })
         .collect::<Result<Vec<_>>>()?;
 
@@ -920,28 +991,33 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         })
         .count();
 
-    publish_staged_figures(&staged_figures_dir, &plan.layout.figures_dir)?;
+    let missing = missing_tools(&plan.chunks, &chunk_results, &plan.executables);
     let completed_store = pool.store().clone();
-    let generation = completed_generation(plan.fingerprint, &completed_store)?;
-    let document = build_results_document_with_store(
+    let (document, generation) = build_results_document_with_store(
         &plan.layout.input_rel,
         chunk_results,
         completed_store.clone(),
-        generation.clone(),
     )?;
     // Publish results before the wrapper. The wrapper carries the same
     // generation and refuses to render against a mismatched results snapshot,
     // so an active Typst watcher cannot publish a mixed build.
-    write_results(&plan.layout.results_path, &document)?;
+    let record_hash = write_results(&plan.layout, &document)?;
     plan.store = Value::Object(completed_store.clone());
-    plan.raw_languages = raw_languages_for_chunks(&plan.chunks);
     write_final_render_wrapper(&mut plan, &generation)?;
     let _ = fs::remove_file(&plan.query_store_path);
-    write_notebook_binding(&plan.layout, &plan.raw_languages)?;
-    write_expansion_manifest(&plan, &generation, &completed_store)?;
-    write_preprocess_fingerprint(&plan.layout, plan.fingerprint)?;
+    write_notebook_binding(&plan.layout)?;
+    if !plan.chunks.is_empty() {
+        // The chunks may have written images.
+        plan.image_meta = write_image_meta(&plan.layout)?;
+    }
+    write_expansion_manifest(&plan, &generation, record_hash, &completed_store, missing)?;
     if plan.sync_pages {
-        if let Err(error) = write_page_sync(&plan.executables.typst, &plan.layout, &plan.chunks) {
+        if let Err(error) = write_page_sync(
+            &plan.executables.typst,
+            &plan.layout,
+            &plan.forwarded,
+            &plan.chunks,
+        ) {
             if !plan.quiet {
                 cwarn!("page sync failed: {}", error);
             }
@@ -960,6 +1036,7 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         executables: plan.executables,
         theme: plan.theme,
         store: serde_json::Value::Object(completed_store),
+        lock: plan.lock,
     })
 }
 
@@ -1042,35 +1119,6 @@ pub fn read_page_meta_in_dir(
         .filter(|value| !value.is_null())
 }
 
-fn execute_chunk_live(
-    pool: &mut EnginePool,
-    chunk: &ChunkSpec,
-    execution_figures_dir: &Path,
-    layout: &LayoutPaths,
-) -> Result<ChunkResultDocument> {
-    pool.execute_chunk(chunk, execution_figures_dir, |path| {
-        execution_artifact_reference(
-            &layout.root,
-            execution_figures_dir,
-            &layout.figures_dir,
-            path,
-        )
-    })
-}
-
-fn execution_artifact_reference(
-    root: &Path,
-    execution_figures_dir: &Path,
-    final_figures_dir: &Path,
-    path: &Path,
-) -> Result<String> {
-    let final_path = path
-        .strip_prefix(execution_figures_dir)
-        .map(|relative| final_figures_dir.join(relative))
-        .unwrap_or_else(|_| path.to_path_buf());
-    artifact_reference(root, &final_path)
-}
-
 fn display_input(plan: &PreprocessPlan) -> String {
     display_input_path(&plan.layout, plan.display_root.as_deref())
 }
@@ -1079,90 +1127,6 @@ fn display_input_path(layout: &LayoutPaths, display_root: Option<&Path>) -> Stri
     project_relative_path(display_root.unwrap_or(&layout.root), &layout.input)
 }
 
-fn publish_staged_figures(staged: &Path, final_dir: &Path) -> Result<()> {
-    if !staged.exists() {
-        return Ok(());
-    }
-
-    for entry in
-        std::fs::read_dir(staged).with_context(|| format!("failed to read {}", staged.display()))?
-    {
-        let entry = entry.with_context(|| format!("failed to read {}", staged.display()))?;
-        let path = entry.path();
-        let target = final_dir.join(entry.file_name());
-        let source_is_dir = entry
-            .file_type()
-            .with_context(|| format!("failed to stat {}", path.display()))?
-            .is_dir();
-        remove_mismatched_figure_target(&target, source_is_dir)?;
-        if source_is_dir {
-            publish_staged_figures(&path, &target)?;
-        } else {
-            publish_staged_file(&path, &target)?;
-        }
-    }
-
-    prune_stale_figures(staged, final_dir)?;
-    Ok(())
-}
-
-fn remove_mismatched_figure_target(target: &Path, source_is_dir: bool) -> Result<()> {
-    let metadata = match std::fs::symlink_metadata(target) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to stat {}", target.display()))
-        }
-    };
-    let target_is_dir = metadata.file_type().is_dir();
-    if source_is_dir == target_is_dir {
-        return Ok(());
-    }
-    remove_figure_artifact(target, target_is_dir)
-}
-
-fn prune_stale_figures(staged: &Path, final_dir: &Path) -> Result<()> {
-    let entries = match std::fs::read_dir(final_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to read {}", final_dir.display()))
-        }
-    };
-    for entry in entries {
-        let entry = entry.with_context(|| format!("failed to read {}", final_dir.display()))?;
-        if staged.join(entry.file_name()).exists() {
-            continue;
-        }
-        let path = entry.path();
-        let is_dir = entry
-            .file_type()
-            .with_context(|| format!("failed to stat {}", path.display()))?
-            .is_dir();
-        remove_figure_artifact(&path, is_dir)?;
-    }
-    Ok(())
-}
-
-fn remove_figure_artifact(path: &Path, is_dir: bool) -> Result<()> {
-    if is_dir {
-        std::fs::remove_dir_all(path)
-    } else {
-        std::fs::remove_file(path)
-    }
-    .with_context(|| format!("failed to remove stale figure {}", path.display()))
-}
-
-/// Publish one chunk artifact: a figure, or the `.typ` file holding a
-/// `results: "typst"` output. A cache hit reuses these without reading them, so
-/// a damaged one would silently drop output from the document.
-fn publish_staged_file(source: &Path, target: &Path) -> Result<()> {
-    let bytes = std::fs::read(source)
-        .with_context(|| format!("failed to read staged figure {}", source.display()))?;
-    write_durably_if_changed(target, bytes)
-}
-
-/// Resolve externally initialized store values.
 fn resolve_store(
     config_store: &std::collections::BTreeMap<String, toml::Value>,
     overrides: &serde_json::Map<String, serde_json::Value>,
@@ -1461,7 +1425,11 @@ mod tests {
             html_syntax_theme: None,
             asset_dir: None,
             config_overrides: Vec::new(),
+            typst_args: Vec::new(),
             force: false,
+            output: None,
+            entries: None,
+            lock: false,
         })
         .unwrap();
 
@@ -1497,7 +1465,11 @@ mod tests {
             html_syntax_theme: None,
             asset_dir: None,
             config_overrides: vec!["theme=academic".to_string()],
+            typst_args: Vec::new(),
             force: false,
+            output: None,
+            entries: None,
+            lock: false,
         })
         .unwrap();
 
@@ -1534,12 +1506,14 @@ mod tests {
             html_syntax_theme: None,
             asset_dir: None,
             config_overrides: Vec::new(),
+            typst_args: Vec::new(),
             force: false,
+            output: None,
+            entries: None,
+            lock: false,
         })
         .unwrap();
 
-        let staged_source = std::fs::read_to_string(plan.layout.entry_path("source.typ")).unwrap();
-        assert!(staged_source.contains("#import \"/_runtime/calepin.typ\" as calepin"));
         assert_eq!(
             plan.layout.artifact_dir,
             plan.layout.root.join("_runtime/paper")
@@ -1607,7 +1581,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
 
@@ -1622,7 +1595,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
 
@@ -1642,7 +1614,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({"region": "NY"})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         let changed = preprocess_fingerprint(
@@ -1652,7 +1623,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({"region": "CA"})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         assert_ne!(baseline, changed);
@@ -1671,7 +1641,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
 
@@ -1682,7 +1651,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         assert_ne!(baseline, code_changed);
@@ -1696,7 +1664,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         assert_ne!(baseline, exec_changed);
@@ -1710,7 +1677,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         assert_ne!(baseline, executables_changed);
@@ -1729,7 +1695,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         let changed = preprocess_fingerprint(
@@ -1739,7 +1704,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Typst,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         assert_ne!(baseline, changed);
@@ -1758,7 +1722,6 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new(CALEPIN_DIR),
-            0,
         )
         .unwrap();
         let custom_asset_dir = preprocess_fingerprint(
@@ -1768,109 +1731,20 @@ mod tests {
             fingerprint_execution(dir.path(), &serde_json::json!({})),
             &crate::theme::ThemeSelection::Default,
             Path::new("_runtime"),
-            0,
         )
         .unwrap();
         assert_ne!(default_asset_dir, custom_asset_dir);
     }
 
     #[test]
-    fn execution_artifacts_reference_final_figures_dir() {
-        let root = tempfile::tempdir().unwrap();
-        let staged = tempfile::tempdir().unwrap();
-        let final_figures_dir = root.path().join(".calepin/paper/figures");
-        let staged_artifact = staged.path().join("answer.svg");
-
-        assert_eq!(
-            execution_artifact_reference(
-                root.path(),
-                staged.path(),
-                &final_figures_dir,
-                &staged_artifact,
-            )
-            .unwrap(),
-            "/.calepin/paper/figures/answer.svg"
-        );
-    }
-
-    #[test]
-    fn publish_staged_figures_copies_into_final_dir() {
-        let staged = tempfile::tempdir().unwrap();
-        let final_dir = tempfile::tempdir().unwrap();
-        let staged_figures = staged.path().join("figures");
-        std::fs::create_dir_all(staged_figures.join("nested")).unwrap();
-        std::fs::write(staged_figures.join("answer.svg"), "<svg>answer</svg>").unwrap();
-        std::fs::write(
-            staged_figures.join("nested/detail.svg"),
-            "<svg>detail</svg>",
-        )
-        .unwrap();
-
-        publish_staged_figures(&staged_figures, final_dir.path()).unwrap();
-
-        assert_eq!(
-            std::fs::read_to_string(final_dir.path().join("answer.svg")).unwrap(),
-            "<svg>answer</svg>"
-        );
-        assert_eq!(
-            std::fs::read_to_string(final_dir.path().join("nested/detail.svg")).unwrap(),
-            "<svg>detail</svg>"
-        );
-    }
-
-    #[test]
-    fn publish_staged_figures_prunes_stale_files_and_directories() {
-        let staged = tempfile::tempdir().unwrap();
-        let final_dir = tempfile::tempdir().unwrap();
-        let staged_figures = staged.path().join("figures");
-        std::fs::create_dir_all(&staged_figures).unwrap();
-        std::fs::write(staged_figures.join("current.svg"), "current").unwrap();
-        std::fs::write(final_dir.path().join("stale.svg"), "stale").unwrap();
-        std::fs::create_dir_all(final_dir.path().join("stale-nested")).unwrap();
-        std::fs::write(final_dir.path().join("stale-nested/old.svg"), "old").unwrap();
-
-        publish_staged_figures(&staged_figures, final_dir.path()).unwrap();
-
-        assert!(final_dir.path().join("current.svg").is_file());
-        assert!(!final_dir.path().join("stale.svg").exists());
-        assert!(!final_dir.path().join("stale-nested").exists());
-    }
-
-    #[test]
-    fn publish_staged_figures_replaces_mismatched_artifact_types() {
-        let staged = tempfile::tempdir().unwrap();
-        let final_dir = tempfile::tempdir().unwrap();
-        let staged_figures = staged.path().join("figures");
-        std::fs::create_dir_all(staged_figures.join("now-dir")).unwrap();
-        std::fs::write(staged_figures.join("now-dir/current.svg"), "current").unwrap();
-        std::fs::write(staged_figures.join("now-file.svg"), "current").unwrap();
-        std::fs::write(final_dir.path().join("now-dir"), "old file").unwrap();
-        std::fs::create_dir_all(final_dir.path().join("now-file.svg")).unwrap();
-
-        publish_staged_figures(&staged_figures, final_dir.path()).unwrap();
-
-        assert!(final_dir.path().join("now-dir/current.svg").is_file());
-        assert!(final_dir.path().join("now-file.svg").is_file());
-    }
-
-    #[test]
-    fn preprocess_cache_requires_results_and_matching_fingerprint() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = test_layout(dir.path());
-
-        write_preprocess_fingerprint(&layout, 0x2a).unwrap();
-        assert!(!preprocess_cache_hit(&layout, 0x2a).unwrap());
-
-        std::fs::create_dir_all(layout.results_path.parent().unwrap()).unwrap();
-        std::fs::write(&layout.results_path, "{}\n").unwrap();
-        assert!(preprocess_cache_hit(&layout, 0x2a).unwrap());
-        assert!(!preprocess_cache_hit(&layout, 0x2b).unwrap());
-    }
-
-    #[test]
     fn preprocess_cache_rejects_missing_expansion_manifest() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = test_layout(dir.path());
+        let mut plan = cached_plan(dir.path());
+        assert!(!preprocess_plan_cache_hit(&mut plan).unwrap());
+    }
+
+    fn cached_plan(root: &Path) -> PreprocessPlan {
+        let layout = test_layout(root);
         let fingerprint = 0x2a;
         let chunk = test_chunk("print(1)");
         let results = crate::typst::results::build_results_document(
@@ -1886,17 +1760,16 @@ mod tests {
             }],
         )
         .unwrap();
-        write_results(&layout.results_path, &results).unwrap();
-        write_preprocess_fingerprint(&layout, fingerprint).unwrap();
+        write_results(&layout, &results).unwrap();
         let mut executables = ExecutablePaths::defaults();
         executables.python = PathBuf::from("/no/such/python");
 
-        let mut plan = PreprocessPlan {
+        PreprocessPlan {
             layout,
             executables,
             fingerprint,
             chunks: vec![chunk],
-            cwd: dir.path().to_path_buf(),
+            cwd: root.to_path_buf(),
             timeout: None,
             quiet: true,
             status: false,
@@ -1906,163 +1779,84 @@ mod tests {
             display_root: None,
             store: serde_json::json!({}),
             theme: crate::theme::ThemeSelection::Default,
-            raw_languages: vec!["python".to_string(), "r".to_string()],
             query_input: PathBuf::new(),
             query_theme: crate::theme::ThemeSelection::Default,
             query_store_path: PathBuf::new(),
             results_input: String::new(),
             store_input: String::new(),
+            forwarded: Vec::new(),
             setup_config: crate::typst::query::SetupConfig::default(),
             initializers: serde_json::Map::new(),
-            staged_input: PathBuf::new(),
-            runtime_import: String::new(),
+            entry: EntryWriter::default(),
             page_meta: None,
-        };
-
-        assert!(!preprocess_plan_cache_hit(&mut plan).unwrap());
-    }
-
-    /// Target paths of every `#import "<path>" ...` statement in a generated
-    /// wrapper, in source order. Used to assert on which locations the
-    /// wrapper actually imports from, rather than pinning the exact
-    /// generated import syntax around them.
-    fn import_targets(source: &str) -> Vec<&str> {
-        source
-            .match_indices("#import \"")
-            .filter_map(|(start, matched)| {
-                let rest = &source[start + matched.len()..];
-                rest.find('"').map(|end| &rest[..end])
-            })
-            .collect()
-    }
-
-    #[test]
-    fn render_wrapper_rewrites_notebook_theme_runtime_import() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = test_layout(dir.path());
-        // The theme's own template authors it against the well-known default
-        // runtime path; this document uses a custom asset directory instead.
-        let notebook_theme = crate::theme::NotebookSource {
-            source: "#import \"/.calepin/calepin.typ\": _html-themed-raw-block\n".to_string(),
-        };
-
-        let wrapper = write_render_wrapper(
-            &layout,
-            "/_runtime/calepin.typ",
-            None,
-            &[],
-            Some(&notebook_theme),
-            None,
-        )
-        .unwrap();
-        let contents = std::fs::read_to_string(dir.path().join(wrapper)).unwrap();
-
-        // Every import in the wrapper, including the one rewritten out of the
-        // theme's own source, must resolve to this document's actual runtime
-        // location: importing from the theme-authored default path would
-        // fail to find the runtime here.
-        let targets = import_targets(&contents);
-        assert!(
-            !targets.is_empty() && targets.iter().all(|target| *target == "/_runtime/calepin.typ"),
-            "every import must target the document's actual runtime path, none the theme's default: {targets:?}"
-        );
-    }
-
-    #[test]
-    fn render_wrapper_keeps_notebook_theme_source_intact() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = test_layout(dir.path());
-        let notebook_theme = crate::theme::NotebookSource {
-            source: "#let notebook-theme-marker = true\n".to_string(),
-        };
-
-        let wrapper = write_render_wrapper(
-            &layout,
-            "/.calepin/calepin.typ",
-            None,
-            &[],
-            Some(&notebook_theme),
-            None,
-        )
-        .unwrap();
-        let contents = std::fs::read_to_string(dir.path().join(wrapper)).unwrap();
-
-        // The theme source is spliced in verbatim (not paraphrased or
-        // dropped): a binding it defines is still present, textually intact.
-        assert!(contents.contains("#let notebook-theme-marker = true"));
-        // With no `include_input`, the wrapper must not include anything of
-        // its own: the theme template alone is responsible for pulling in
-        // the document body (typically through its own `{{ doc.body }}`
-        // seam, already inlined into `notebook_theme.source` upstream).
-        assert!(
-            !contents.contains("#include"),
-            "wrapper must not add its own include when include_input is None:\n{contents}"
-        );
-    }
-
-    #[test]
-    fn render_wrapper_does_not_duplicate_template_owned_body() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = test_layout(dir.path());
-        let notebook_theme = crate::theme::NotebookSource {
-            source: "#include \"/.calepin/paper/source.typ\"\n[#emph[Appendix]]\n".to_string(),
-        };
-
-        let wrapper = write_render_wrapper(
-            &layout,
-            "/.calepin/calepin.typ",
-            None,
-            &[],
-            Some(&notebook_theme),
-            None,
-        )
-        .unwrap();
-        let contents = std::fs::read_to_string(dir.path().join(wrapper)).unwrap();
-
-        assert_eq!(
-            contents
-                .matches("#include \"/.calepin/paper/source.typ\"")
-                .count(),
-            1
-        );
-        assert!(contents.contains("[#emph[Appendix]]"));
-    }
-
-    #[test]
-    fn render_wrapper_themes_generic_raw_blocks_in_paged_output() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = test_layout(dir.path());
-        let staged_input = PathBuf::from(".calepin/paper/source.typ");
-
-        let wrapper = write_render_wrapper(
-            &layout,
-            "/.calepin/calepin.typ",
-            Some(&staged_input),
-            &["bash"],
-            None,
-            None,
-        )
-        .unwrap();
-        let contents = std::fs::read_to_string(dir.path().join(wrapper)).unwrap();
-
-        // The generic fallback rule's `_raw-chunk-langs` list (task 3.6: it
-        // used to be referenced without anything defining it) must actually
-        // be bound in the wrapper, and bound to the exact langs this
-        // document recognizes as executable chunks: the builtins plus every
-        // Jupyter kernel passed in, deduplicated. This is what
-        // `raw_chunk_langs` computes, so check the wrapper's binding against
-        // that function's own output rather than a hand-pinned string list.
-        let expected_langs = raw_chunk_langs(&["bash"]);
-        let binding = contents
-            .lines()
-            .find(|line| line.trim_start().starts_with("#let _raw-chunk-langs ="))
-            .unwrap_or_else(|| panic!("wrapper must bind _raw-chunk-langs:\n{contents}"));
-        for lang in &expected_langs {
-            assert!(
-                binding.contains(&format!("\"{lang}\"")),
-                "_raw-chunk-langs binding is missing `{lang}`: {binding}"
-            );
+            image_meta: ImageMetaDocument::default(),
+            output: None,
+            cached: None,
+            _entries: None,
+            lock: None,
         }
+    }
+
+    #[test]
+    fn export_uses_verified_bytes_even_if_the_live_record_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = cached_plan(dir.path());
+        let path = plan.layout.results_path.clone();
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let hash = write_results(&plan.layout, &record).unwrap();
+        write_expansion_manifest(
+            &plan,
+            "generation",
+            hash,
+            &serde_json::Map::new(),
+            MissingTools::new(),
+        )
+        .unwrap();
+        let snapshot = validated_snapshot(&mut plan, CacheUse::Export)
+            .unwrap()
+            .unwrap();
+        record["metadata"]["calepin"]["store"] = serde_json::json!({"private":"different build"});
+        write_results(&plan.layout, &record).unwrap();
+        assert!(updated_record(&snapshot.bytes, &plan.chunks)
+            .unwrap()
+            .is_none());
+        assert_eq!(xxh3_64(&snapshot.bytes), hash);
+        assert_ne!(snapshot.bytes, fs::read(path).unwrap());
+    }
+
+    /// A theme can place the text anywhere. Its own import of the library must
+    /// follow the asset directory that the document uses.
+    #[test]
+    fn entry_holds_the_theme_and_one_copy_of_the_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = test_layout(dir.path());
+        let theme = dir.path().join("theme");
+        std::fs::create_dir_all(theme.join("layouts")).unwrap();
+        std::fs::write(
+            theme.join("layouts/pdf.typ"),
+            "#import \"/.calepin/calepin.typ\": elements\n{{ doc.body }}\n[#emph[Appendix]]\n",
+        )
+        .unwrap();
+        std::fs::write(&layout.input, "The text.\n").unwrap();
+        let writer = EntryWriter::new(&layout, "/_runtime/calepin.typ".into()).unwrap();
+        let entry = writer
+            .write_query(
+                &layout,
+                &crate::theme::ThemeSelection::Dir(theme.clone()),
+                &Value::Null,
+            )
+            .unwrap();
+        let contents = std::fs::read_to_string(dir.path().join(entry)).unwrap();
+
+        assert_eq!(contents.matches("The text.").count(), 1, "{contents}");
+        assert!(contents.contains("[#emph[Appendix]]"), "{contents}");
+        assert!(!contents.contains("/.calepin/calepin.typ"), "{contents}");
+
+        std::fs::write(theme.join("layouts/pdf.typ"), "\n").unwrap();
+        let theme = crate::theme::ThemeSelection::Dir(theme);
+        let entry = writer.write_query(&layout, &theme, &Value::Null).unwrap();
+        let contents = std::fs::read_to_string(dir.path().join(entry)).unwrap();
+        assert!(contents.contains("The text."), "{contents}");
     }
 
     #[test]

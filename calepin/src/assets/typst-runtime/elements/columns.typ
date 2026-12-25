@@ -1,4 +1,4 @@
-#import "../core/target.typ": _is-html, _is-query
+#import "../core/target.typ": _by-target, _is-query
 
 #let columns(
   html-tag: "div",
@@ -24,7 +24,8 @@
     return items
   }
 
-  if _is-html() {
+  _by-target(web => {
+    if not web { return grid(columns: columns, gutter: 1em, ..items) }
     let column-style = "--calepin-grid-columns: " + str(columns) + ";"
     let user-style = html-attrs.at("style", default: "")
     let attrs-style = if user-style == "" {
@@ -37,7 +38,7 @@
       class: attrs-class,
       style: attrs-style,
     )
-    return std.html.elem(html-tag, attrs: attrs)[
+    std.html.elem(html-tag, attrs: attrs)[
       #for item in items {
         if wrap {
           std.html.elem("div")[#item]
@@ -46,11 +47,5 @@
         }
       }
     ]
-  }
-
-  grid(
-    columns: columns,
-    gutter: 1em,
-    ..items,
-  )
+  })
 }

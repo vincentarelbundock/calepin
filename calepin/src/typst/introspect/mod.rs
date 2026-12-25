@@ -25,12 +25,17 @@ pub fn preprocess_metadata(
     input: &Path,
     results_input: &str,
     store_input: &str,
+    forwarded: &[String],
 ) -> Result<PreprocessMetadata> {
-    eval::preprocess_metadata(typst, layout, input, results_input, store_input)
+    eval::preprocess_metadata(typst, layout, input, results_input, store_input, forwarded)
 }
 
-pub fn page_anchors(typst: &Path, layout: &LayoutPaths) -> Result<HashMap<String, usize>> {
-    eval::page_anchors(typst, layout)
+pub fn page_anchors(
+    typst: &Path,
+    layout: &LayoutPaths,
+    forwarded: &[String],
+) -> Result<HashMap<String, usize>> {
+    eval::page_anchors(typst, layout, forwarded)
 }
 
 fn results_input(layout: &LayoutPaths) -> Result<String> {

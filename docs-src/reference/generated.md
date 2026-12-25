@@ -2,9 +2,9 @@
 
 # Generated facts
 
-## Results schema version
+## Calepin notebook metadata schema version
 
-`3`
+`1`
 
 ## Reserved `--input` keys
 

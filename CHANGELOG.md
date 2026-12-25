@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- The first compile after upgrading reruns your code and saves results and figures in a single Jupyter notebook.
+- `calepin compile` and `calepin watch` can use less memory for large outputs, especially hidden results and multiline text.
+- Compiling is faster, especially for short documents that use no packages.
+- Websites with `search = "pagefind"` build much faster after an edit when their pages hold large images, and search downloads less data. The search index no longer includes the data of embedded images.
+- The sample photo in new websites is ten times smaller. In a new site with the `academic` theme, the blog page goes from 4.2 MB to 0.5 MB.
+- Overlapping builds of the same document or website now wait for each other. You can still compile or export a document while `calepin watch` is running.
+- Entries of `calepin.pages()` now have a `thumbnail` field with the first visible figure of each page.
+- Hiding code or results on a website page now takes effect without rerunning the page.
+- A chunk inside a list item no longer splits the list in two.
+- Two chunks with the same label now always give an error. When one was labeled like an unlabeled chunk, such as `chunk-1`, Calepin showed the wrong results.
+- An empty `layouts/pdf.typ` in a theme now shows the document as it is, as documented. It used to give a blank page.
+- `calepin health` no longer checks links and images in comments.
+- Keep Jupyter display updates in the same chunk as the original display.
+- A Jupyter kernel that crashes while running a chunk now gives an error, even if the chunk allows errors. Calepin used to wait forever.
+- Python chunks with accents or other special characters now run correctly on Windows. `len("café")` could give 5.
+- R output now appears below its statement when a line of the chunk ends with a space. All the output used to move below the code.
+- Values given with `-- --input name=value` now reach the code of a chunk. The document could show other code than the code that ran.
+- A chunk whose display options depend on its own stored value is now displayed correctly by the first compile.
+- Editing an image now reruns a chunk that puts the name of the image together, such as `"plot." + ext`.
+- After you install a missing tool, such as Python or a Jupyter kernel, the next compile now runs the chunks that needed it. They used to stay empty without a warning until you used `--force`.
+- Builds of one document with different `asset-dir` settings can run at the same time.
+- Use `calepin export` to share saved results (it tells you when the notebook contains hidden code, hidden results or stored values) and `calepin.notebook` to read them in another document.
+- A document can show its saved results with plain Typst, without Calepin, Python or R. Run `calepin export`, then write `calepin.document.with(results: path("paper.ipynb"))`. Results that may be outdated because code changed are replaced by a notice.
+- HTML made with plain Typst now shows figures and `calepin.elements`. They were missing or incomplete, because the library assumed a PDF.
+- Read saved Jupyter and Calepin outputs in Typst without running the code.
+
 ## 0.0.67
 
 - Fix text, tables, and captions printed by a chunk showing in the code font in a plain Typst or editor preview. They now take the font, size, and language of the surrounding document. The same fix applies to chunks in included files with `calepin compile`. Thanks to [@tpoisot](https://github.com/tpoisot) ([#138](https://github.com/vincentarelbundock/calepin/issues/138)).

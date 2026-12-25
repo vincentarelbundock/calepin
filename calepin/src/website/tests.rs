@@ -164,6 +164,7 @@ fn website_build_result_canonicalizes_config_theme_dir() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -212,6 +213,7 @@ fn website_build_records_typst_dependencies_for_each_page() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     };
     let result = build_site(options.clone()).unwrap();
 
@@ -272,23 +274,23 @@ theme = "calepin"
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
     let runtime = root.join("_runtime/calepin.typ");
     // Entry files carrying the page body live beside the page itself.
-    let wrapper = root.join(".calepin-entry.index.wrapper.typ");
+    let entries = crate::typst::paths::find_entry_files(root).unwrap();
+    let wrapper = entries
+        .iter()
+        .find(|path| path.to_string_lossy().ends_with(".wrapper.typ"))
+        .expect("render wrapper should be generated");
 
     assert_eq!(result.asset_dir, PathBuf::from("_runtime"));
     assert!(
         runtime.exists(),
         "runtime should be written to asset-dir: {}",
         runtime.display()
-    );
-    assert!(
-        wrapper.exists(),
-        "render wrapper should be generated: {}",
-        wrapper.display()
     );
 
     let wrapper_source = std::fs::read_to_string(wrapper).unwrap();
@@ -323,6 +325,7 @@ fn website_build_result_normalizes_created_output_dir_inside_source() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -370,6 +373,7 @@ fn watcher_ignores_every_pages_index_the_build_writes_under_a_custom_asset_dir()
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -481,6 +485,7 @@ fn website_config_output_dir_sets_default_build_directory() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -522,6 +527,7 @@ fn website_cli_output_overrides_config_output_dir() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -1133,7 +1139,7 @@ fn discover_site_pages_skips_generated_custom_asset_dir() {
     fs::create_dir_all(src.join("_calepin").join("index")).unwrap();
     fs::write(src.join("_calepin").join("calepin.typ"), "// generated\n").unwrap();
     fs::write(
-        src.join("_calepin").join("index").join("results.json"),
+        src.join("_calepin").join("index").join("results.ipynb"),
         "// generated\n",
     )
     .unwrap();
@@ -1386,6 +1392,7 @@ exclude = ["lib/**"]
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -1422,6 +1429,7 @@ fn build_site_with_source_publishing(publish: bool) -> (tempfile::TempDir, PathB
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -1485,6 +1493,7 @@ fn disabling_source_publishing_removes_previously_copied_sources() {
         clean: false,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -2105,6 +2114,35 @@ fn pagefind_index_writes_bundle_files_and_pagefind_relative_urls() {
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.ends_with(".pf_fragment"))));
+}
+
+#[test]
+fn search_index_leaves_out_the_data_of_embedded_images() {
+    let temp = tempfile::tempdir().unwrap();
+    let page = temp.path().join("index.html");
+    let data = (0..20_000u64)
+        .map(|seed| format!("{:016x}", xxhash_rust::xxh3::xxh3_64(&seed.to_le_bytes())))
+        .collect::<String>();
+    let html = format!(
+        r#"<!doctype html><html lang="en"><body><main data-pagefind-body><h1>Guide</h1><img src="data:image/png;base64,{data}" alt="A plot"><p>Searchable content.</p></main></body></html>"#
+    );
+    fs::write(&page, &html).unwrap();
+
+    let outputs =
+        write_pagefind_index(temp.path(), &[(page.clone(), "index.html".to_string())]).unwrap();
+
+    let indexed = outputs
+        .iter()
+        .filter(|path| {
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| matches!(extension, "pf_fragment" | "pf_index"))
+        })
+        .map(|path| fs::metadata(path).unwrap().len())
+        .sum::<u64>();
+    assert!(indexed > 0);
+    assert!(indexed < 10_000, "the index holds {indexed} bytes");
+    assert_eq!(fs::read_to_string(&page).unwrap(), html);
 }
 
 #[test]
@@ -2836,6 +2874,7 @@ fn shared_theme_init_script_is_inlined() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 
@@ -4226,13 +4265,12 @@ fn build_pages_index_resolves_titles_and_excludes_fallback_page() {
     let home = PathBuf::from("/site/docs/index.typ");
     let fallback = PathBuf::from("/site/docs/404.typ");
     let typ_files = vec![fallback, post.clone(), home.clone()];
-    let sections = Vec::new();
     let raw = serde_json::json!({"title": "First Post", "date": "2026-06-10"});
     let meta = PageMetaMap::from([(post.clone(), page_meta_from_value(&raw))]);
     let pdf_files = BTreeSet::from([post.clone()]);
 
     let page_info = build_page_info(src, &typ_files, &meta, &pdf_files, &None).unwrap();
-    let index = build_pages_index(src, &typ_files, &sections, &meta, &page_info);
+    let index = build_pages_index(src, &typ_files, Path::new(".calepin"), &meta, &page_info);
 
     let entries = index.as_array().unwrap();
     assert_eq!(entries.len(), 2);
@@ -4355,7 +4393,7 @@ fn pages_index_excerpt_prefers_authored_summary_over_page_body() {
     ]);
     let page_info = build_page_info(src, &typ_files, &meta, &BTreeSet::new(), &None).unwrap();
 
-    let index = build_pages_index(src, &typ_files, &Vec::new(), &meta, &page_info);
+    let index = build_pages_index(src, &typ_files, Path::new(".calepin"), &meta, &page_info);
 
     let entries = index.as_array().unwrap();
     assert_eq!(entries[0]["excerpt"], "Authored summary.");
@@ -5067,6 +5105,7 @@ fn fallback_page_renders_links_and_assets_from_the_site_root() {
         clean: true,
         minify_html: false,
         force: false,
+        remove_entries: false,
     })
     .unwrap();
 

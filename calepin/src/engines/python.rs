@@ -32,7 +32,7 @@ use anyhow::{Context, Result};
 use std::path::Path;
 
 use super::subprocess::SubprocessSession;
-use super::{build_payload, make_sentinel, PLOT_PATH_HELPER_MARKER, PY_PLOT_INDEX_HELPER};
+use super::{build_payload, make_sentinel};
 use crate::utils::process;
 use crate::utils::tools;
 
@@ -40,8 +40,13 @@ use crate::utils::tools;
 /// Sets up a read-eval loop that reads sentinel-delimited code blocks from stdin,
 /// executes them with output/warning/error/plot capture, and writes
 /// sentinel-delimited results to stdout.
-const PYTHON_BOOTSTRAP_TEMPLATE: &str = r#"
+const PYTHON_BOOTSTRAP: &str = r#"
 import sys, io, os, json, tempfile, traceback
+
+# Calepin writes and reads UTF-8. Python would use the code page on Windows, and
+# would run different text than the document shows.
+sys.stdin.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 # Force non-interactive matplotlib backend before any user code can import it.
 # The env var is checked by matplotlib on first import -- no import needed here.
@@ -60,7 +65,13 @@ def _calepin_matplotlib_in_use():
 # the way a real script or notebook cell would.
 _globals = {"__builtins__": __import__("builtins"), "__name__": "__main__"}
 
-__CALEPIN_PLOT_PATH_HELPER__
+def _calepin_plot_path(base, index):
+    if index <= 1:
+        return base
+    root, ext = os.path.splitext(base)
+    if root.endswith("-1"):
+        root = root[:-2]
+    return f"{root}-{index}{ext}"
 
 def _calepin_format_exc():
     # Strip the bootstrap's own frame (compiled with filename "<string>" since
@@ -172,6 +183,7 @@ while True:
 
             tree = _ast.parse(code, "<chunk>")
 
+            open_stdout = None
             for node in tree.body:
                 # Accumulate source lines (include gap: comments, blanks)
                 end_line = node.end_lineno
@@ -219,24 +231,30 @@ while True:
                     sys.stdout = old_stdout
                     sys.stderr = old_stderr
                     fd_capture.seek(0)
-                    fd_output = fd_capture.read().decode("utf-8", errors="replace").rstrip("\n")
+                    fd_output = fd_capture.read().decode("utf-8", errors="replace")
                     fd_capture.close()
 
                 # Chronological order within one statement: whatever print()
                 # wrote, then whatever reached fd 1 underneath it, then the
                 # value the statement evaluated to.
-                output = out_buf.getvalue().rstrip("\n")
-                if fd_output:
-                    output = f"{output}\n{fd_output}" if output else fd_output
+                output = out_buf.getvalue() + fd_output
                 if expr_repr is not None:
-                    output = f"{output}\n{expr_repr}" if output else expr_repr
+                    # Separate a value from an unfinished print, including
+                    # one in an earlier statement. Two writes still concatenate.
+                    if output:
+                        if not output.endswith("\n"):
+                            output += "\n"
+                    elif open_stdout is not None:
+                        parts[open_stdout] += "\n"
+                    output += expr_repr + "\n"
                 if output:
                     # Flush accumulated source before output
                     parts.append(f"{sentinel}_SOURCE:" + "\n".join(src_buf))
                     src_buf = []
+                    open_stdout = None if output.endswith("\n") else len(parts)
                     parts.append(f"{sentinel}_OUTPUT:{output}")
 
-                diagnostics = err_buf.getvalue().rstrip("\n")
+                diagnostics = err_buf.getvalue()
                 if diagnostics:
                     parts.append(f"{sentinel}_WARNING:{diagnostics}")
 
@@ -310,13 +328,6 @@ while True:
     print(f"{sentinel}_DONE", flush=True)
 "#;
 
-/// The bootstrap script actually sent to the subprocess: the template with
-/// the shared plot-path helper spliced in.
-pub(crate) fn python_bootstrap_script() -> String {
-    PYTHON_BOOTSTRAP_TEMPLATE.replace(PLOT_PATH_HELPER_MARKER, PY_PLOT_INDEX_HELPER)
-}
-
-/// RAII guard for the Python subprocess.
 pub struct PythonSession {
     proc: SubprocessSession,
 }
@@ -329,7 +340,7 @@ impl PythonSession {
     ) -> Result<Self> {
         process::validate_python_interpreter(program, "start Python", Some(&tools::PYTHON))
             .context("Failed to start Python")?;
-        let bootstrap = python_bootstrap_script();
+        let bootstrap = PYTHON_BOOTSTRAP;
         // No `-s` and no PYTHONNOUSERSITE: both hide the per-user site
         // directory, so a package installed with `pip install --user` (the
         // normal outcome outside a virtualenv) would be importable in the
@@ -337,7 +348,7 @@ impl PythonSession {
         // stream unbuffered; PYTHONDONTWRITEBYTECODE only avoids .pyc litter.
         let proc = SubprocessSession::spawn(
             program,
-            &["-u", "-c", &bootstrap],
+            &["-u", "-c", bootstrap],
             &[("PYTHONDONTWRITEBYTECODE", "1")],
             cwd,
             timeout,
@@ -391,7 +402,7 @@ mod tests {
 
     #[test]
     fn python_bootstrap_is_valid_python() {
-        let bootstrap = python_bootstrap_script();
+        let bootstrap = PYTHON_BOOTSTRAP;
         let status = std::process::Command::new("python3")
             .args([
                 "-c",

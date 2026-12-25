@@ -1,13 +1,19 @@
-#import "../core/config.typ": _runtime-config
+#import "../core/config.typ": _context-config, _packaged
 #import "../core/results.typ": _result-chunk
-#import "../core/target.typ": _is-managed, _is-query
+#import "../core/target.typ": _is-html, _is-managed, _is-query
 #import "chunk-support.typ": _derive-label, _disable-raw-chunk-transforms, _without-raw-chunk-transforms
 #import "chunk-support.typ": _raw-node, _raw-text, _relocate-opts, _sync-auto-label-counter
 #import "code.typ": _html-themed-raw-block, _input-block
 #import "defaults.typ": _auto-inline-label-index, _base-options, _call-defaults
-#import "options.typ": _resolve-options-for
+#import "options.typ": _fallback-warning, _resolve-options-for
 #import "render.typ": _render-results, _results-hidden
 
+
+// Engines whose chunks do not depend on each other.
+#let _stateless-engines = ("mermaid", "tikz", "dot", "d2")
+
+// Engines with a chunk, before this place, that differs from the saved results.
+#let _changed-engines = state("calepin-changed-engines", ())
 
 #let _chunk-spec(body, engine, label, crossref-labels, options) = {
   let out = (
@@ -21,6 +27,7 @@
       out.insert(key, options.at(key))
     }
   }
+  out.insert("inline-output", options.at("inline-output"))
   out.insert("store-get", options.at("store-get"))
   out.insert("store-set", options.at("store-set"))
   out
@@ -141,10 +148,10 @@
   0
 }
 
-// The `#| echo:` directive of a fence header, or none. Calepin parses the
-// header on the Rust side and stores the result, so this is only read when a
-// plain Typst preview meets a chunk added since the last run.
-#let _qmd-header-echo(body) = {
+// A true or false directive of a fence header, such as `#| echo:`, or none.
+// Calepin parses the header on the Rust side and stores the result, so this is
+// only read when plain Typst meets a chunk that has changed since the last run.
+#let _qmd-header-flag(body, key) = {
   let code = _raw-text(body)
   let code = if code.starts-with("\n") { code.slice(1) } else { code }
   for line in code.split("\n") {
@@ -154,7 +161,7 @@
     }
     let directive = trimmed.slice(2).trim()
     let colon = directive.position(":")
-    if colon != none and directive.slice(0, colon).trim() == "echo" {
+    if colon != none and directive.slice(0, colon).trim() == key {
       let value = directive.slice(colon + 1).trim()
       return if value in ("false", "FALSE", "False") {
         false
@@ -213,39 +220,9 @@
   }
 }
 
-#let _metadata-fence-label(node) = {
-  if node.has("label") and node.label == <calepin-fence-label> {
-    let value = node.value
-    if type(value) == dictionary and value.at("label", default: none) != none {
-      return _label-name(value.at("label"))
-    }
-    panic("calepin.chunk: trailing fence label metadata is malformed")
-  }
-  none
-}
-
 #let _fence-label-from-body(body) = {
-  let labels = ()
   let raw = _raw-node(body)
-  if raw.has("label") {
-    labels.push(_label-name(raw.label))
-  }
-  if body.has("children") {
-    for child in body.children {
-      let label = _metadata-fence-label(child)
-      if label != none {
-        labels.push(label)
-      }
-    }
-  }
-  if labels.len() > 1 {
-    panic("calepin.chunk: label supplied more than once")
-  }
-  if labels.len() == 1 {
-    labels.first()
-  } else {
-    none
-  }
+  if raw.has("label") { _label-name(raw.label) } else { none }
 }
 
 // Drop the leading `#|` option lines, exactly as Rust's header parser does
@@ -280,6 +257,43 @@
       )
     }
   }
+}
+
+// A message of the library in the document itself, because a package cannot make
+// Typst print a warning. Needs context.
+#let _notice(inline: false, body) = {
+  let (fill, line) = ("#fff8d9", "#d8b94e")
+  if _is-html() {
+    let style = "background: " + fill + "; color: #1f2933; border: 1px solid " + line + "; padding: 0.2em 0.5em;"
+    std.html.elem(if inline { "span" } else { "div" }, attrs: (style: style), body)
+  } else if inline {
+    box(fill: rgb(fill), stroke: 0.5pt + rgb(line), outset: (y: 0.2em), inset: (x: 0.2em), body)
+  } else {
+    block(width: 100%, fill: rgb(fill), stroke: 0.5pt + rgb(line), radius: 2pt, inset: (x: 0.65em, y: 0.45em), body)
+  }
+}
+
+// Stands where a shared document would otherwise lose a result without a trace.
+#let _outdated-notice(inline: false) = {
+  if not _fallback-warning() { return }
+  _notice(inline: inline, if inline [outdated] else [
+    #strong[Outdated:] this code, or code before it, changed after the results
+    were saved. Run `calepin compile`, then `calepin export --force`.
+  ])
+}
+
+#let _warning-shown = state("calepin-warning-shown", false)
+
+// Said once per document, by the Typst package only. A project copy exists
+// because Calepin has run there.
+#let _not-executed-warning() = context {
+  if not _packaged or _is-managed() or _warning-shown.get() or not _fallback-warning() { return }
+  _warning-shown.update(true)
+  _notice[
+    #strong[Calepin warning:] This document was compiled directly with Typst, without saved results.
+    Code chunks are shown unevaluated. Run `calepin compile` to execute them. See
+    #link("https://vincentarelbundock.github.io/calepin")[vincentarelbundock.github.io/calepin].
+  ]
 }
 
 #let _emit-chunk(config, engine, body, fallback: _html-themed-raw-block, ..args) = context {
@@ -325,18 +339,19 @@
   } else {
     let code = _strip-qmd-header(_raw-text(body))
     let options = _resolve-options-for(options)
-    let runtime-config = _runtime-config(bound: config)
+    let runtime-config = _context-config(bound: config)
     let results-path = runtime-config.at("results", default: none)
+    let has-results = results-path != none and results-path != ""
     // The runtime parses only `#| label` from the fence header itself; the
     // remaining `#|` options are parsed during the query/execute pass and
-    // stored in results.json. Fold the display toggles back in so directives
+    // stored in results.ipynb. Fold the display toggles back in so directives
     // like `#| echo: false`, `#| results: hide`, or `#| warning: false` drive
     // the runtime's own gates below (and the paged renderer, which otherwise
     // forwards only figure options). Figure-layout keys are deliberately left
     // to `_render-results`, which converts their JSON form for the active
     // target. Function-call options already match what is stored, so this is a
     // no-op for them.
-    let chunk = if results-path != none and results-path != "" {
+    let chunk = if has-results {
       _result-chunk(label, config: runtime-config)
     } else {
       none
@@ -362,7 +377,9 @@
       // result whose source no longer matches this chunk is treated as not
       // computed yet. Under Calepin the results are fresh (compile) or about to
       // be refreshed (watch), so the check applies only to plain previews.
+      let saved = chunk
       let stale = false
+      let changed = chunk == none
       if chunk != none {
         // Typst ends a fence's language tag at a dot, so in a plain preview
         // ```julia-1.2 arrives as engine `julia-1` with `.2` as the first code
@@ -376,30 +393,53 @@
             current-engine = stored-engine
           }
         }
-        // `source` is omitted from results.json when empty.
         let stored-source = chunk.at("source", default: "")
-        stale = not _is-managed() and (stored-source != code or stored-engine != current-engine)
+        let differs = stored-source != code or stored-engine != current-engine
+        // In Typst's first layout pass every automatic label has the number 1,
+        // so a difference means nothing yet. Acting on it would lay out each
+        // chunk twice and use up the passes that Typst allows.
+        let numbered() = not generated-label or auto-label-state.final() > 1
+        if not _is-managed() {
+          stale = differs
+          changed = differs and chunk.at("status", default: "") != "skipped" and numbered()
+        } else if differs and stored-source != "" and numbered() {
+          // Always show the code that ran, even if this document builds the
+          // chunk differently now.
+          code = stored-source
+        }
+      }
+      // Python and R remember what earlier chunks did. Someone who edits a
+      // document that is shared with its results may never run it again, so
+      // hide the results that a changed chunk could affect. A project preview
+      // keeps them, because Calepin is about to replace them.
+      let shared = runtime-config.at("shared", default: false)
+      let edited = saved == none or stale
+      if shared and engine not in _stateless-engines {
+        if changed and not options.at("inline-output") {
+          label-step += _changed-engines.update(engines => engines + (engine,))
+        }
+        stale = stale or engine in _changed-engines.get()
       }
       if stale {
         chunk = none
       }
-      if chunk != none {
-        let stored = chunk.at("options", default: (:))
+      if not edited {
+        let stored = saved.at("options", default: (:))
         for key in ("echo", "results", "results-location", "warning", "message") {
           if key in stored {
             options.insert(key, stored.at(key))
           }
         }
       } else if not _is-managed() {
-        let header-echo = _qmd-header-echo(body)
-        if header-echo != none {
-          options.insert("echo", header-echo)
+        for key in ("echo", "eval") {
+          let flag = _qmd-header-flag(body, key)
+          if flag != none { options.insert(key, flag) }
         }
       }
       let show-echo = options.at("echo") == true
       let results-mode = options.at("results")
       label-step
-      [#metadata((label: label, page: here().page())) <calepin-page>]
+      [#metadata(label) <calepin-page>]
 
       // Stash the resolved display options so a `#calepin.results(label)` call
       // placed elsewhere can render this chunk with identical settings. Only the
@@ -421,7 +461,7 @@
       let renders-results = (
         results-path != none and results-path != "" and not _results-hidden(results-mode)
       )
-      if renders-results and chunk == none and not _is-managed() {
+      if has-results and chunk == none and not _is-managed() {
         // Plain Typst preview of a chunk added since the last Calepin run: no
         // output yet. Show the source if it echoes, and keep `@fig-`/`@tbl-`
         // references resolvable with the query pass's empty placeholders (an
@@ -429,6 +469,12 @@
         // missing result stays an error in `_render-results`.
         if show-echo {
           _listing-block(code, engine, label, crossref-labels, options)
+        }
+        // Other results or stored values can depend on edited code, so it gets
+        // a notice even if it shows nothing itself.
+        let missing = if edited { options.at("eval") != false } else { renders-results and not saved.silent }
+        if shared and missing {
+          _outdated-notice(inline: options.at("inline-output"))
         }
         let unanchored = crossref-labels.filter(name => (
           type(name) == str and not (show-echo and name.starts-with("lst-"))
@@ -448,7 +494,21 @@
           },
           source-code: code,
         )
-      } else if show-echo or results-path == none or results-path == "" {
+      } else if not has-results {
+        // Nothing has run. Keep references to this chunk resolvable.
+        _not-executed-warning()
+        let listed = not options.at("inline-output") and (show-echo or not _packaged)
+        if options.at("inline-output") {
+          box(raw("⟨" + engine + "⟩"))
+        } else if listed {
+          _listing-block(code, engine, label, crossref-labels, options)
+        }
+        _query-crossref-placeholders(
+          crossref-labels.filter(name => type(name) == str and not (listed and name.starts-with("lst-"))),
+          options,
+          body,
+        )
+      } else if show-echo {
         _listing-block(code, engine, label, crossref-labels, options)
       }
     }
@@ -511,6 +571,7 @@
   } else {
     panic("calepin.chunk: missing code block")
   }
+  if type(body) == str { body = raw(body) }
   _without-raw-chunk-transforms(() => _emit-chunk(config, engine, body, ..args.named()))
 }
 
@@ -606,7 +667,7 @@
     // Nothing to emit in the query pass; rendering happens during the render pass.
   } else {
     context {
-      let runtime-config = _runtime-config(bound: config)
+      let runtime-config = _context-config(bound: config)
       let results-path = runtime-config.at("results", default: none)
       if results-path != none and results-path != "" {
         let chunk = _result-chunk(label, config: runtime-config)
@@ -641,6 +702,8 @@
             overrides: overrides,
             config: runtime-config,
           )
+        } else if runtime-config.at("shared", default: false) {
+          _outdated-notice(inline: opts.at("inline-output"))
         }
       }
     }

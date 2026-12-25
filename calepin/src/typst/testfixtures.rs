@@ -23,6 +23,7 @@ pub fn exec_options() -> ExecOptions {
 
 pub fn display_options(results: ResultsMode) -> DisplayOptions {
     DisplayOptions {
+        inline_output: false,
         echo: true,
         results,
         results_location: ResultsLocation::Statement,
@@ -64,10 +65,10 @@ pub fn layout(root: &Path) -> LayoutPaths {
         root: root.to_path_buf(),
         input: root.join("paper.typ"),
         input_rel: PathBuf::from("paper.typ"),
+        entry_stem: "paper".into(),
         render_input: PathBuf::from("paper.typ"),
         work_dir: root.to_path_buf(),
-        results_path: artifact_dir.join("results.json"),
-        figures_dir: artifact_dir.join("figures"),
+        results_path: artifact_dir.join("results.ipynb"),
         artifact_dir,
     }
 }

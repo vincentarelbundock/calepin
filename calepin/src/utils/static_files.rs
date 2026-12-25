@@ -35,23 +35,35 @@ pub fn raw_http_response_head(
     )
 }
 
-/// Project files that must never be handed out by a local dev/watch server,
-/// even under an otherwise-servable root: version control internals, secret
-/// files, and Calepin's own executable-path config (which can point at
-/// arbitrary local binaries). `.calepin/` itself stays servable, since the
-/// HTML asset server relies on it for generated figures.
+/// Hidden files and managed computation records may contain private source
+/// and store data. Embedded figures never require exposing these to browsers.
 pub fn is_sensitive_served_path(root: &Path, path: &Path) -> bool {
     let Ok(rel) = path.strip_prefix(root) else {
         return true;
     };
-    if rel == Path::new(".calepin").join("config.toml") {
-        return true;
+    // The one file under `.calepin` that published pages link to.
+    if rel == Path::new(".calepin/favicon.svg") {
+        return false;
     }
-    rel.components().any(|component| {
-        component.as_os_str().to_str().is_some_and(|name| {
-            name == ".git" || name == ".env" || (name.starts_with('.') && name != ".calepin")
-        })
-    })
+    let hidden = rel
+        .components()
+        .any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."));
+    // An `asset-dir` setting can put records in a directory that is not hidden,
+    // and `calepin serve` does not know about it. Every such directory has an
+    // image index, which is written before any results.
+    hidden || is_computation_record(rel) && path.with_file_name("image-meta.json").exists()
+}
+
+fn is_computation_record(path: &Path) -> bool {
+    const RECORDS: &[&str] = &[
+        "results.ipynb",
+        "results.json",
+        "expansion.json",
+        "query-store.json",
+    ];
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| RECORDS.iter().any(|r| name.eq_ignore_ascii_case(r)))
 }
 
 pub fn request_relative_path(
@@ -282,13 +294,9 @@ mod tests {
     #[test]
     fn request_relative_path_accepts_root_relative_assets() {
         assert_eq!(
-            request_relative_path(
-                "/.calepin/paper/figures/fig%2Ddemo.svg?cache=1",
-                None,
-                false
-            )
-            .unwrap(),
-            PathBuf::from(".calepin")
+            request_relative_path("/assets/paper/figures/fig%2Ddemo.svg?cache=1", None, false)
+                .unwrap(),
+            PathBuf::from("assets")
                 .join("paper")
                 .join("figures")
                 .join("fig-demo.svg")
@@ -363,13 +371,36 @@ mod tests {
     }
 
     #[test]
-    fn is_sensitive_served_path_allows_calepin_generated_figures() {
-        let root = Path::new("/project");
-        assert!(!is_sensitive_served_path(
+    fn is_sensitive_served_path_blocks_computation_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for folder in ["_custom/chapter", "data"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        fs::write(root.join("_custom/chapter/image-meta.json"), "{}").unwrap();
+        assert!(is_sensitive_served_path(
             root,
-            &root.join(".calepin/paper/figures/fig.svg")
+            &root.join(".calepin/paper/results.ipynb")
         ));
-        assert!(!is_sensitive_served_path(root, &root.join("index.html")));
+        for file in [
+            "results.ipynb",
+            "results.json",
+            "expansion.json",
+            "query-store.json",
+        ] {
+            assert!(is_sensitive_served_path(
+                root,
+                &root.join("_custom/chapter").join(file)
+            ));
+            // The author's own data may use the same names.
+            assert!(!is_sensitive_served_path(
+                root,
+                &root.join("data").join(file)
+            ));
+        }
+        for public in ["index.html", ".calepin/favicon.svg"] {
+            assert!(!is_sensitive_served_path(root, &root.join(public)));
+        }
     }
 
     #[test]

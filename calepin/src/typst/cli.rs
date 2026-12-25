@@ -10,11 +10,14 @@ use crate::cli::{
 };
 use crate::html::SiteContextInput;
 use crate::typst::compile::{
-    compile_with_typst, resolve_output_format, CompileOptions, OutputFormat,
+    compile_with_typst, rendered_images, resolve_output_format, validate_forwarded_typst_args,
+    CompileOptions, OutputFormat,
 };
 use crate::typst::preprocess::{preprocess_cached, PreprocessOptions};
 use crate::typst::runtime::publish_active_binding;
 use crate::typst::script::extract_scripts;
+use crate::typst::session::PrivateEntries;
+use crate::typst::source_rewrite::uses_store_set;
 
 const NEW_FILE_TEMPLATE: &str = include_str!("../assets/scaffolds/notebook/notebook.typ");
 
@@ -346,6 +349,91 @@ fn find_entry_files_within_depth(root: &Path, max_depth: Option<usize>) -> Resul
     Ok(entry_files)
 }
 
+fn single_document(
+    input: PathBuf,
+    common: crate::cli::CommonArgs,
+    force: bool,
+) -> PreprocessOptions {
+    PreprocessOptions {
+        input,
+        root: common.root,
+        execute_dir: common.execute_dir,
+        config: common.config,
+        display_root: None,
+        quiet: common.quiet,
+        status: true,
+        progress: true,
+        timeout: common.timeout,
+        sync_pages: false,
+        theme: None,
+        fallback_theme: crate::theme::ThemeSelection::Default,
+        html_syntax_theme: None,
+        asset_dir: None,
+        config_overrides: common.sets,
+        typst_args: Vec::new(),
+        force,
+        output: None,
+        entries: None,
+        lock: true,
+    }
+}
+
+pub fn handle_export(args: crate::cli::ExportArgs) -> Result<()> {
+    set_quiet(args.common.quiet);
+    set_strict(args.common.strict);
+    let target = args
+        .output
+        .unwrap_or_else(|| args.input.with_extension("ipynb"));
+    anyhow::ensure!(
+        args.input.extension().is_some_and(|v| v == "typ")
+            && target.extension().is_some_and(|v| v == "ipynb"),
+        "export expects a .typ input and an .ipynb output"
+    );
+    validate_forwarded_typst_args(&args.typst_args, None)?;
+    let sets_values = uses_store_set(&fs::read_to_string(&args.input).unwrap_or_default());
+    let keep = args.common.keep_intermediates;
+    let options = PreprocessOptions {
+        entries: Some(PrivateEntries::create(&args.input, keep)?),
+        lock: false,
+        typst_args: args.typst_args,
+        ..single_document(args.input, args.common, false)
+    };
+    let bytes = super::preprocess::export_snapshot(options, &target)?;
+    super::io::ensure_parent(&target)?;
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(&bytes)?;
+    #[cfg(unix)]
+    super::io::set_export_mode(temp.path(), &target, args.force)?;
+    temp.as_file().sync_all()?;
+    if args.force {
+        temp.persist(&target)?;
+    } else {
+        temp.persist_noclobber(&target).with_context(|| {
+            format!(
+                "cannot export to {} (use --force to replace an existing notebook)",
+                target.display()
+            )
+        })?;
+    }
+    if !is_quiet() && sets_values {
+        eprintln!(
+            "note: the document calls `calepin.store.set`, which works only with Calepin because `set` is a Typst keyword. Write `calepin.store.set_` to also compile it with plain Typst."
+        );
+    }
+    let (cells, stored) = super::results::hidden_content(&bytes)?;
+    if !is_quiet() && (cells > 0 || stored > 0) {
+        eprintln!(
+            "note: {} includes content the document may not show: chunks with hidden code, results or warnings: {cells}, stored values: {stored}. Review it before sharing.",
+            target.display()
+        );
+    }
+    Ok(())
+}
+
 pub fn handle_compile(args: CompileArgs) -> Result<()> {
     set_quiet(args.common.quiet);
     set_strict(args.common.strict);
@@ -374,23 +462,16 @@ pub fn handle_compile(args: CompileArgs) -> Result<()> {
     let format = args.format.map(OutputFormat::try_from).transpose()?;
     let keep_intermediates = args.common.keep_intermediates;
     let mut site_context = SiteContextInput::default();
+    let rendered = rendered_images(
+        &args.input,
+        args.common.root.as_deref(),
+        args.output.as_deref(),
+        format,
+    )?;
     let output = preprocess_cached(PreprocessOptions {
-        input: args.input,
-        root: args.common.root,
-        execute_dir: args.common.execute_dir,
-        config: args.common.config,
-        display_root: None,
-        quiet: args.common.quiet,
-        status: true,
-        progress: true,
-        timeout: args.common.timeout,
-        sync_pages: false,
-        theme: None,
-        fallback_theme: crate::theme::ThemeSelection::Default,
-        html_syntax_theme: None,
-        asset_dir: None,
-        config_overrides: args.common.sets,
-        force: args.force,
+        output: rendered,
+        typst_args: args.typst_args.clone(),
+        ..single_document(args.input, args.common, args.force)
     })?;
     let panic_guard =
         crate::typst::paths::EntryFilePanicGuard::new(&output.layout, keep_intermediates);
@@ -508,7 +589,7 @@ mod tests {
     fn clean_preserves_config_toml_inside_calepin_dir() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join(".calepin/paper")).unwrap();
-        fs::write(dir.path().join(".calepin/paper/results.json"), "{}").unwrap();
+        fs::write(dir.path().join(".calepin/paper/results.ipynb"), "{}").unwrap();
         fs::write(dir.path().join(".calepin/config.toml"), "[executables]\n").unwrap();
 
         handle_clean(CleanArgs {

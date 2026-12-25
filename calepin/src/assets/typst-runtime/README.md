@@ -1,9 +1,14 @@
 # Calepin runtime modules
 
-The embedded Typst runtime is copied to `.calepin/runtime/`, with a generated
-`.calepin/calepin.typ` facade that imports the runtime modules. Runtime modules
-must explicitly import the modules they depend on; sibling imports in the facade
-do not share scope across modules.
+This is the Calepin library. The CLI copies it to `.calepin/runtime/`, and
+`make typst-package` assembles the Typst Universe package from the same files.
+`lib.typ` is the public API. `active.typ` says where saved results are; the CLI
+writes its own version of that file into a project. Modules must import what they
+depend on; imports in `lib.typ` do not share scope across modules.
+
+The `reader/` directory holds `calepin.notebook`. Its `record.typ` parses notebooks for
+the whole library and `media.typ` chooses and displays images. `codec.typ` wraps
+`reader.wasm`, which handles base64 and terminal text.
 
 1. Generated syntax theme prelude
    - Syntax highlighting themes for input/output code blocks, generated from
@@ -19,9 +24,8 @@ do not share scope across modules.
    - Shared loading and lookup helpers for the results document.
 6. `assets/typst-runtime/core/pages.typ`
    - Website page index loading and site-relative link resolution.
-7. `assets/typst-runtime/core/state.typ`
-   - Compatibility facade for the helpers that historically lived in this
-     module. New runtime code imports their focused modules directly.
+7. `assets/typst-runtime/core/config.typ`
+   - Where the results of the current document are.
 8. `assets/typst-runtime/notebook/defaults.typ`
    - Document and call option defaults plus automatic-label counters.
 9. `assets/typst-runtime/notebook/chunk-support.typ`
@@ -33,8 +37,8 @@ do not share scope across modules.
    - Labeled, unstyled input/output carriers (`_input-block`, `_output-block`)
      plus the internal chrome helpers (`code-block`, `_output-block`) and the
      HTML/paged source wrappers. Styling is applied by show rules, not here.
-   - `chrome.typ` holds `default-chunk-chrome`, the show rules a theme bundle
-     opts into for that styling, plus fenced-block handling in themed documents.
+   - `chrome.typ` holds `_default-chunk-chrome`, the show rules for that styling.
+     `_entry` in `lib.typ` applies them unless the theme is `typst`.
 12. `assets/typst-runtime/notebook/render.typ`
    - Figure and result rendering utilities
      (`_render-results` -> `_render-item` -> `_render-display-item`), with
@@ -43,12 +47,13 @@ do not share scope across modules.
     - `setup()` plus internal option resolution, with the historical
       `_resolve-options(engine, args)` wrapper retained for themes.
 14. `assets/typst-runtime/notebook/chunk.typ`
-    - Public chunking API (`chunk`, `inline`, `_fenced-chunk`)
-    - Query/render dispatch (`_emit-chunk`), label handling, raw-block interception
+    - Public chunking API (`chunk`, `inline`) and `_fenced-chunk`, which decides
+      whether a fence runs
+    - Query/render dispatch (`_emit-chunk`) and label handling
 
 15. `assets/typst-runtime/elements/mod.typ`
    - Public element namespace and helpers, currently including `elements.gallery`
 
 `runtime.rs` writes the generated syntax theme as
-`.calepin/runtime/00_syntax-theme.typ`, copies every `.typ` file in this
-directory, and writes `.calepin/calepin.typ` as the public facade.
+`.calepin/runtime/00_syntax-theme.typ`, copies every other `.typ` file in this
+directory, and writes `.calepin/calepin.typ`, which re-exports `lib.typ`.

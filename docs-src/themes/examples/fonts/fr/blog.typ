@@ -13,40 +13,9 @@
 #let _date(page) = _meta(page, "date", default: "")
 
 #let _listing-thumbnail(page) = {
-  let thumbnail = _meta(page, "thumbnail", default: none)
-  if thumbnail != none {
-    thumbnail
-  } else {
-    let path = page.at("path", default: none)
-    if type(path) != str or not path.ends-with(".typ") {
-      none
-    } else {
-      let stem = path.slice(0, path.len() - 4)
-      let results-path = "/.calepin/" + stem + "/results.json"
-      let results-doc = json(results-path)
-      let image-paths = ()
-      for (_, chunk) in results-doc.at("chunks", default: (:)).pairs() {
-        for item in chunk.at("items", default: ()) {
-          let data = item.at("data", default: none)
-          if type(data) == dictionary {
-            for (mime, value) in data.pairs() {
-              if type(mime) == str and mime.starts-with("image/") {
-                let image-path = value.at("path", default: none)
-                if type(image-path) == str {
-                  image-paths.push(image-path)
-                }
-              }
-            }
-          }
-        }
-      }
-      if image-paths.len() == 0 {
-        none
-      } else {
-        image-paths.first()
-      }
-    }
-  }
+  // Calepin saves the first figure of each page for listings.
+  let automatic = page.at("thumbnail", default: none)
+  _meta(page, "thumbnail", default: automatic)
 }
 
 #let _listing-asset(path) = {

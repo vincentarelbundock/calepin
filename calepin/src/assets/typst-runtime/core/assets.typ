@@ -1,5 +1,5 @@
 #import "pages.typ": _site-root-prefix
-#import "config.typ": _runtime-config
+#import "config.typ": _packaged, _runtime-config
 
 // Quote a value for an inline JavaScript string. JSON encoding handles quotes,
 // backslashes, and control characters; escaping `<` additionally prevents an
@@ -40,4 +40,15 @@
     entry = images.at(path.slice(1), default: none)
   }
   entry
+}
+
+// A package cannot open a project file from a text path, so the Typst package
+// shows where the image goes.
+#let _project-image(src, width: auto, alt: none) = {
+  if not _packaged or type(src) != str {
+    return image(src, width: width, alt: alt)
+  }
+  block(width: 100%, stroke: 0.5pt + gray, radius: 2pt, inset: 0.5em)[
+    #raw(src.trim("/", at: start)) #h(1fr) #text(size: 0.8em, fill: gray)[image]
+  ]
 }

@@ -17,23 +17,22 @@ mod source;
 
 use links::link_check;
 use quality::{image_check, slug_check};
-use source::{collect_typst_files, mask_raw_spans};
+use source::collect_typst_files;
 
-/// One Typst source file, read and raw-span-masked once so the quality
-/// checks (links, images, slugs) do not each re-walk and re-read it.
+/// One Typst source file, read once for all quality checks (links, images,
+/// slugs).
 pub(crate) struct QualitySource {
     pub(crate) path: PathBuf,
-    pub(crate) masked: String,
+    pub(crate) text: String,
 }
 
 fn collect_quality_sources(root: &Path, depth: Option<usize>) -> Result<Vec<QualitySource>> {
     collect_typst_files(root, depth)?
         .into_iter()
         .map(|path| {
-            let source = std::fs::read_to_string(&path)
+            let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("failed to read {}", path.display()))?;
-            let masked = mask_raw_spans(&source);
-            Ok(QualitySource { path, masked })
+            Ok(QualitySource { path, text })
         })
         .collect()
 }

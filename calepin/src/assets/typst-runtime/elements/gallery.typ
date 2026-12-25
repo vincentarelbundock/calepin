@@ -1,7 +1,7 @@
 #import "../core/assets.typ": _image-meta-entry, _js-string-literal
-#import "../core/assets.typ": _resolve-asset-href, _resolve-asset-path
+#import "../core/assets.typ": _project-image, _resolve-asset-href, _resolve-asset-path
 #import "../core/css.typ": _css-size
-#import "../core/target.typ": _is-html, _is-query
+#import "../core/target.typ": _by-target, _is-query
 
 #let _asset-config = state("calepin-elements-gallery-assets", none)
 
@@ -235,39 +235,41 @@
   }
 
   let entries = _entries(config, items)
-  if entries.len() == 0 {
-    return if _is-html() { text[No images yet.] } else { none }
-  }
+  _by-target(web => {
+    if entries.len() == 0 {
+      return if web { text[No images yet.] } else { none }
+    }
 
-  if _is-html() {
-    return [
-      #_asset_once(styles-url, lightbox-url, module-url)
-      #std.html.elem("div", attrs: (
-        class: "calepin-elements-gallery calepin-elements-gallery--lightbox",
-        data-calepin-elements-gallery: "true",
-        style: _style(columns, gap, max-width),
-      ))[
-        #for entry in entries {
-          _anchor(entry, show-captions)
-        }
+    if web {
+      return [
+        #_asset_once(styles-url, lightbox-url, module-url)
+        #std.html.elem("div", attrs: (
+          class: "calepin-elements-gallery calepin-elements-gallery--lightbox",
+          data-calepin-elements-gallery: "true",
+          style: _style(columns, gap, max-width),
+        ))[
+          #for entry in entries {
+            _anchor(entry, show-captions)
+          }
+        ]
       ]
-    ]
-  }
+    }
 
-  let fallback-columns = if type(columns) == int and columns > 0 { columns } else { 3 }
-  grid(
-    columns: fallback-columns,
-    gutter: gap,
-    ..entries.map(entry => {
-      let img = image(entry.path, width: 100%, alt: entry.alt)
-      if show-captions and entry.caption != none {
-        let caption = entry.caption
-        [#img #v(0.3em) #text(size: 0.8em, fill: luma(38%))[#caption]]
-      } else {
-        img
-      }
-    }),
-  )
+    let fallback-columns = if type(columns) == int and columns > 0 { columns } else { 3 }
+    grid(
+      columns: fallback-columns,
+      gutter: gap,
+      ..entries.map(entry => {
+        let img = _project-image(entry.path, width: 100%, alt: entry.alt)
+        if show-captions and entry.caption != none {
+          let caption = entry.caption
+          [#img #v(0.3em) #text(size: 0.8em, fill: luma(38%))[#caption]]
+        } else {
+          img
+        }
+      }),
+    )
+  })
 }
 
 #let gallery(items, ..args) = _gallery(none, items, ..args)

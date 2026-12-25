@@ -1,7 +1,6 @@
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 
-use crate::typst::fence_label::{metadata_node_label, raw_node_label};
 #[cfg(test)]
 use crate::typst::option_table::OptionSide;
 use crate::typst::option_table::OPTION_TABLE;
@@ -11,19 +10,16 @@ pub struct ParsedChunkSource {
     pub code: String,
     pub overrides: Vec<(String, Value)>,
     pub warnings: Vec<String>,
-    pub fence_label: Option<String>,
 }
 
 pub fn parse_chunk_body_with_qmd_header(body: &Value, label: &str) -> Result<ParsedChunkSource> {
-    let (raw, fence_label) = extract_raw_node_and_fence_label(body, label)?;
-    let mut parsed = parse_chunk_source_with_qmd_header(
+    let raw = extract_raw_node(body, label)?;
+    parse_chunk_source_with_qmd_header(
         raw.get("text")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("chunk `{}` raw element is missing text", label))?,
         label,
-    )?;
-    parsed.fence_label = fence_label;
-    Ok(parsed)
+    )
 }
 
 pub fn parse_chunk_source_with_qmd_header(source: &str, label: &str) -> Result<ParsedChunkSource> {
@@ -77,7 +73,6 @@ pub fn parse_chunk_source_with_qmd_header(source: &str, label: &str) -> Result<P
         code,
         overrides,
         warnings,
-        fence_label: None,
     })
 }
 
@@ -100,12 +95,9 @@ pub fn validate_chunk_arguments(value: &Value, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn extract_raw_node_and_fence_label<'a>(
-    node: &'a Value,
-    label: &str,
-) -> Result<(&'a Value, Option<String>)> {
+fn extract_raw_node<'a>(node: &'a Value, label: &str) -> Result<&'a Value> {
     if is_raw_node(node) {
-        return Ok((node, raw_node_label(node)?));
+        return Ok(node);
     }
 
     let Some(children) = node.get("children").and_then(Value::as_array) else {
@@ -116,7 +108,6 @@ fn extract_raw_node_and_fence_label<'a>(
     };
 
     let mut raw_child = None;
-    let mut fence_label = None;
     for child in children {
         if is_raw_node(child) {
             if raw_child.replace(child).is_some() {
@@ -125,13 +116,6 @@ fn extract_raw_node_and_fence_label<'a>(
                     label
                 ));
             }
-            if let Some(raw_label) = raw_node_label(child)? {
-                set_fence_label(&mut fence_label, raw_label, label)?;
-            }
-            continue;
-        }
-        if let Some(metadata_label) = metadata_node_label(child)? {
-            set_fence_label(&mut fence_label, metadata_label, label)?;
             continue;
         }
         if !is_whitespace_node(child) {
@@ -142,31 +126,16 @@ fn extract_raw_node_and_fence_label<'a>(
         }
     }
 
-    let Some(raw_child) = raw_child else {
-        return Err(anyhow!(
+    raw_child.ok_or_else(|| {
+        anyhow!(
             "chunk `{}` body must contain exactly one raw element",
             label
-        ));
-    };
-
-    Ok((raw_child, fence_label))
+        )
+    })
 }
 
 fn is_raw_node(node: &Value) -> bool {
     node.get("func").and_then(Value::as_str) == Some("raw")
-}
-
-fn set_fence_label(slot: &mut Option<String>, next: String, label: &str) -> Result<()> {
-    if let Some(existing) = slot {
-        return Err(anyhow!(
-            "chunk `{}` has more than one trailing fence label (`{}` and `{}`)",
-            label,
-            existing,
-            next
-        ));
-    }
-    *slot = Some(next);
-    Ok(())
 }
 
 fn is_whitespace_node(node: &Value) -> bool {
@@ -179,10 +148,11 @@ fn is_whitespace_node(node: &Value) -> bool {
         .is_some_and(|s| s.trim().is_empty())
 }
 
-const BASE_CHUNK_KEYS: [&str; 7] = [
+const BASE_CHUNK_KEYS: [&str; 8] = [
     "body",
     "code",
     "crossref-labels",
+    "inline-output",
     "engine",
     "label",
     "kind",
@@ -477,29 +447,6 @@ mod tests {
         assert_eq!(parsed.code, "print(1)");
         assert_eq!(override_value(&parsed, "echo"), &Value::Bool(false));
         assert!(parsed.warnings.is_empty());
-        assert_eq!(parsed.fence_label, None);
-    }
-
-    #[test]
-    fn parsed_body_carries_trailing_fence_label() {
-        let body = json!({
-            "func": "sequence",
-            "children": [
-                {"func": "raw", "text": "#| echo: false\nplot(1)", "block": true},
-                {"func": "space"},
-                {
-                    "func": "metadata",
-                    "label": "<calepin-fence-label>",
-                    "value": {"label": "fig-trailing"}
-                }
-            ]
-        });
-
-        let parsed = parse_chunk_body_with_qmd_header(&body, "fig-trailing").unwrap();
-
-        assert_eq!(parsed.code, "plot(1)");
-        assert_eq!(override_value(&parsed, "echo"), &Value::Bool(false));
-        assert_eq!(parsed.fence_label.as_deref(), Some("fig-trailing"));
     }
 
     #[test]

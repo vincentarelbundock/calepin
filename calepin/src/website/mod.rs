@@ -32,6 +32,7 @@ use xxhash_rust::xxh3::xxh3_64;
 use crate::cli::{set_quiet, CompileArgs, CompileFormat, WatchArgs, WatchFormat};
 use crate::config::CalepinConfig;
 use crate::html::HtmlSyntaxTheme;
+use crate::typst::session::BuildLock;
 use crate::utils::path::absolutize_from;
 use crate::utils::progress::ProgressManager;
 use crate::utils::static_files::path_has_skip_dir;
@@ -192,8 +193,7 @@ pub(crate) fn build_from_compile_args(args: CompileArgs) -> Result<()> {
         }
     };
     set_quiet(args.common.quiet);
-    let keep_intermediates = args.common.keep_intermediates;
-    let result = build_site(WebsiteBuildOptions {
+    build_site(WebsiteBuildOptions {
         config: config_path,
         src: Some(args.input),
         out: args.output,
@@ -208,15 +208,8 @@ pub(crate) fn build_from_compile_args(args: CompileArgs) -> Result<()> {
         clean: true,
         minify_html: args.minify,
         force: args.force,
+        remove_entries: !args.common.keep_intermediates,
     })?;
-    // Each page stages entry files beside its source; the build no longer needs
-    // them once every page has rendered. Clean up page by page so a concurrent
-    // build or watcher keeps its own in-flight files.
-    if !keep_intermediates {
-        for page in result.page_fingerprints.keys() {
-            crate::typst::paths::remove_entry_files_for_document(page);
-        }
-    }
     Ok(())
 }
 
@@ -255,6 +248,8 @@ pub(crate) fn watch_from_watch_args(args: WatchArgs) -> Result<()> {
         clean: true,
         minify_html: false,
         force: false,
+        // Each rebuild stages only the pages it renders.
+        remove_entries: false,
     };
     let initial = build_site(options.clone())?;
     let live = serve::LiveReload::new();
@@ -302,6 +297,8 @@ struct WebsiteBuildOptions {
     clean: bool,
     minify_html: bool,
     force: bool,
+    /// Remove the entry files staged beside each page after a complete build.
+    remove_entries: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -395,6 +392,8 @@ fn build_site(args: WebsiteBuildOptions) -> Result<WebsiteBuildResult> {
     let config_theme = calepin_config.theme_selection()?.unwrap_or_default();
     let site_theme = config_theme.clone();
     let asset_dir = resolve_website_asset_dir(&config)?;
+    // One lock for the whole site, taken before any page is prepared.
+    let _lock = BuildLock::acquire(&src_dir.join(&asset_dir), &src_dir)?;
     let theme_dirs = theme_chain_dirs(&site_theme)?;
     let languages = configured_languages(&src_dir, &config)?;
     let (section_plans, mut typ_files) = discover_site_pages(
@@ -451,12 +450,14 @@ fn build_site(args: WebsiteBuildOptions) -> Result<WebsiteBuildResult> {
         quiet: args.quiet,
         timeout: args.timeout,
         config_overrides: &args.config_overrides,
+        typst_args: &args.typst_args,
         fallback_theme: config_theme.clone(),
         html_syntax_theme: html_syntax_theme.clone(),
         asset_dir: &asset_dir,
         parallelism: args.parallelism,
         progress: progress.clone(),
         force: args.force,
+        out_dir: (out_dir != src_dir).then_some(out_dir.as_path()),
     })?;
     let page_meta = load_page_meta(&src_dir, &typ_files, &asset_dir);
     let metadata = SiteMetadata::from_config(
@@ -498,8 +499,7 @@ fn build_site(args: WebsiteBuildOptions) -> Result<WebsiteBuildResult> {
     let sidebar_sections = nav_from_plans(&section_plans, &page_meta, &page_info, &mut icon_cache)?;
     let menus = menus_from_plan(&menus_plan, &page_meta, &page_info, &mut icon_cache)?;
     let nav_signature = navigation_signature(&sidebar_sections) ^ menus_signature(&menus);
-    let pages_index =
-        build_pages_index(&src_dir, &typ_files, &section_plans, &page_meta, &page_info);
+    let pages_index = build_pages_index(&src_dir, &typ_files, &asset_dir, &page_meta, &page_info);
     let pages_index_json = serde_json::to_string_pretty(&pages_index)?;
     let pages_signature = xxh3_64(pages_index_json.as_bytes());
     write_pages_index(&typ_files, &pages_index_json, &asset_dir)?;
@@ -672,6 +672,11 @@ fn build_site(args: WebsiteBuildOptions) -> Result<WebsiteBuildResult> {
     let out_dir = out_dir
         .canonicalize()
         .with_context(|| format!("failed to resolve {}", out_dir.display()))?;
+    if args.remove_entries {
+        for page in page_fingerprints.keys() {
+            crate::typst::paths::remove_entry_files_for_document(page, &asset_dir);
+        }
+    }
     Ok(WebsiteBuildResult {
         src_dir,
         out_dir,
@@ -756,11 +761,11 @@ fn watch_site(
         )?;
         staged_pages.extend(current.page_fingerprints.keys().cloned());
         if stop.load(Ordering::Relaxed) || !restart {
-            // Clean up the pages this session staged, leaving any other build's
-            // in-flight entry files alone.
-            if !keep_intermediates {
+            // A build that is running now needs these files and removes them.
+            let artifacts = current.src_dir.join(&current.asset_dir);
+            if !keep_intermediates && !BuildLock::is_held(&artifacts) {
                 for page in &staged_pages {
-                    crate::typst::paths::remove_entry_files_for_document(page);
+                    crate::typst::paths::remove_entry_files_for_document(page, &current.asset_dir);
                 }
             }
             return Ok(());

@@ -1,7 +1,41 @@
-use std::process::Command;
-
 use super::*;
 use crate::utils::testutil::{command_available, env_lock, tempdir_in_manifest};
+use serde_json::json;
+use std::process::Command;
+
+fn write_cells(path: impl AsRef<Path>, cells: serde_json::Value) {
+    let path = path.as_ref();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        json!({"nbformat":4,"nbformat_minor":5,"metadata":{"calepin":{"schema":1}},"cells":cells})
+            .to_string(),
+    )
+    .unwrap();
+}
+
+const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#88c0d0"/></svg>"##;
+
+fn write_svg_record(dir: &Path, label: &str, count: usize, options: serde_json::Value) {
+    let outputs = vec![
+        json!({
+            "output_type": "display_data",
+            "data": {"image/svg+xml": SVG},
+            "metadata": {}
+        });
+        count
+    ];
+    write_cells(
+        dir.join(".calepin/paper/results.ipynb"),
+        json!([{
+            "cell_type": "code", "execution_count": null, "id": label, "source": "",
+            "metadata": {"calepin": {
+                "label": label, "engine": "python", "status": "ok", "options": options
+            }},
+            "outputs": outputs
+        }]),
+    );
+}
 
 macro_rules! skip_if_no_typst {
     () => {
@@ -10,6 +44,71 @@ macro_rules! skip_if_no_typst {
             return;
         }
     };
+}
+
+#[test]
+fn managed_typst_items_match_the_notebook_reader() {
+    skip_if_no_typst!();
+    let dir = tempdir_in_manifest("calepin-runtime-test-");
+    write_runtime(dir.path()).unwrap();
+    let path = dir.path().join("results.ipynb");
+    write_cells(
+        &path,
+        json!([{
+            "cell_type":"code", "id":"one", "source":["x\n","y"],
+            "metadata":{"calepin":{"label":"fit","engine":"python","events":[
+                {"source":"x"}, {"output":0}, {"output":1,"diagnostic":"warning"},
+                {"source":"y"}, {"output":2}, {"output":3}, {"output":4}, {"output":5}, {"output":6}
+            ]}},
+            "outputs":[
+                {"output_type":"stream","name":"stdout","text":["  first\n","last \n"]},
+                {"output_type":"stream","name":"stderr","text":"warning\n"},
+                {"output_type":"execute_result","data":{"text/plain":["a","b"]},"metadata":{}},
+                {"output_type":"display_data","data":{"image/svg+xml":[SVG],"text/plain":"plot"},"metadata":{}},
+                {"output_type":"display_data","data":{"application/json":[1,2]},"metadata":{}},
+                {"output_type":"error","ename":"Error","evalue":"oops","traceback":["line","oops"]},
+                {"output_type":"error","ename":"Error","evalue":"fallback","traceback":[]}
+            ]
+        }]),
+    );
+    // Statement order is kept, text loses only its trailing space, structured
+    // JSON is left alone, and a plain-text result reads as printed output.
+    let expected = json!([
+        {"type":"source","text":"x"},
+        {"type":"stream","name":"stdout","text":"  first\nlast"},
+        {"type":"diagnostic","level":"warning","text":"warning"},
+        {"type":"source","text":"y"},
+        {"type":"stream","name":"stdout","text":"ab"},
+        {"type":"display","metadata":{},"data":{"image/svg+xml":SVG,"text/plain":"plot"}},
+        {"type":"display","metadata":{},"data":{"application/json":[1,2]}},
+        {"type":"error","message":"line\noops"},
+        {"type":"error","message":"fallback"}
+    ]);
+    let input = dir.path().join("probe.typ");
+    std::fs::write(
+        &input,
+        r#"#import ".calepin/runtime/core/results.typ": _result-chunk
+#let config = (results: path("results.ipynb"))
+#let summary = _result-chunk("fit", config: config)
+#assert("items" not in summary)
+#assert(_result-chunk("absent", config: config) == none)
+// Figures are bytes inside the library.
+#let readable(value) = {
+  if type(value) == bytes { return str(value) }
+  if type(value) != dictionary { return value }
+  for (key, item) in value { value.insert(key, readable(item)) }
+  value
+}
+#let chunk = _result-chunk("fit", config: config, render: true)
+#metadata((..chunk, items: chunk.items.map(readable))) <probe>"#,
+    )
+    .unwrap();
+    let actual: serde_json::Value =
+        serde_json::from_str(&typst_query(dir.path(), &input, "<probe>")).unwrap();
+    let chunk = &actual[0]["value"];
+    assert_eq!(chunk["items"], expected);
+    assert_eq!(chunk["source"], "x\ny");
+    assert_eq!(chunk["engine"], "python");
 }
 
 fn typst_query(root: &Path, input: &Path, selector: &str) -> String {
@@ -107,31 +206,6 @@ fn write_runtime_writes_calepin_typ() {
         .path()
         .join(".calepin/runtime/notebook/defaults.typ")
         .is_file());
-}
-
-#[test]
-fn typst_compile_preserves_runtime_module_compatibility_facades() {
-    skip_if_no_typst!();
-
-    let dir = tempdir_in_manifest("calepin-runtime-test-");
-    write_runtime(dir.path()).unwrap();
-    let input = dir.path().join("paper.typ");
-    let output = dir.path().join("paper.pdf");
-    std::fs::write(
-        &input,
-        r#"#import ".calepin/runtime/core/state.typ": _base-options, _call-defaults, pages
-#import ".calepin/runtime/notebook/render.typ": _html-themed-raw-block
-
-#assert(type(_base-options) == dictionary)
-#assert(type(_call-defaults) == dictionary)
-#assert(type(pages) == function)
-#assert(type(_html-themed-raw-block) == function)
-"#,
-    )
-    .unwrap();
-
-    typst_compile(dir.path(), &input, &output, &[]);
-    assert!(output.is_file());
 }
 
 #[test]
@@ -1322,7 +1396,7 @@ fn typst_compile_raw_size_applies_to_rewritten_and_explicit_chunks() {
 #set page(width: 420pt, height: 220pt, margin: 16pt)
 #set text(size: 20pt)
 #calepin.setup(fenced-chunks: true, echo: true)
-#show: calepin._default-chunk-chrome
+#show: calepin._entry
 
 #calepin._fenced-chunk("python", raw("print(\"rewritten\")\n", block: true, lang: "python"))
 
@@ -1367,7 +1441,7 @@ fn compile_chunk_chrome_svg(extra: &str) -> String {
 
 #set page(width: 420pt, height: 260pt, margin: 16pt)
 #calepin.setup(fenced-chunks: true, echo: true)
-#show: calepin._default-chunk-chrome
+#show: calepin._entry
 {extra}
 
 #calepin._fenced-chunk("python", raw("print(\"hello\")\n", block: true, lang: "python"))
@@ -1459,7 +1533,7 @@ fn typst_compile_stripped_input_does_not_re_enter_chunk_detection() {
         r##"#import ".calepin/calepin.typ"
 
 #calepin.setup(fenced-chunks: true, echo: true)
-#show: calepin._default-chunk-chrome
+#show: calepin._entry
 #show <calepin-input>: it => it.body
 
 #calepin._fenced-chunk("python", raw("print(\"unique-marker\")\n", block: true, lang: "python"))
@@ -1574,7 +1648,7 @@ fn typst_compile_document_raw_theme_leaves_chunk_detection_intact() {
 
 #set page(width: 420pt, height: 260pt, margin: 16pt)
 #calepin.setup(fenced-chunks: true, echo: true)
-#show: calepin._default-chunk-chrome
+#show: calepin._entry
 #set raw(theme: "custom.tmTheme")
 
 #calepin._fenced-chunk("python", raw("x = 41\n", block: true, lang: "python"))
@@ -1785,32 +1859,41 @@ fn typst_compile_echo_drops_dotted_engine_suffix_line() {
 
     let dir = tempdir_in_manifest("calepin-runtime-test-");
     write_runtime(dir.path()).unwrap();
-    let results = dir.path().join(".calepin/paper/results.json");
+    let results = dir.path().join(".calepin/paper/results.ipynb");
     std::fs::create_dir_all(results.parent().unwrap()).unwrap();
-    std::fs::write(
+    write_cells(
         &results,
-        r#"{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {
-    "canonical": {
-      "label": "canonical",
-      "engine": "julia-1.2",
-      "source": "println(\"CANONICAL_SOURCE_12345\")",
-      "status": "ok",
-      "items": []
-    },
-    "legacy": {
-      "label": "legacy",
-      "engine": "julia-1.2",
-      "status": "ok",
-      "items": []
-    }
-  }
-}"#,
-    )
-    .unwrap();
+        json!([
+         {
+          "cell_type": "code",
+          "execution_count": null,
+          "id": "canonical",
+          "source": "println(\"CANONICAL_SOURCE_12345\")",
+          "metadata": {
+           "calepin": {
+            "label": "canonical",
+            "engine": "julia-1.2",
+            "status": "ok"
+           }
+          },
+          "outputs": []
+         },
+         {
+          "cell_type": "code",
+          "execution_count": null,
+          "id": "legacy",
+          "source": "",
+          "metadata": {
+           "calepin": {
+            "label": "legacy",
+            "engine": "julia-1.2",
+            "status": "ok"
+           }
+          },
+          "outputs": []
+         }
+        ]),
+    );
 
     let input = dir.path().join("paper.typ");
     let output = dir.path().join("paper.pdf");
@@ -1835,7 +1918,7 @@ println("LEGACY_SOURCE_12345")
         dir.path(),
         &input,
         &output,
-        &["--input", "calepin-results=/.calepin/paper/results.json"],
+        &["--input", "calepin-results=/.calepin/paper/results.ipynb"],
     );
     let extracted = pdf_text(&output);
     assert!(extracted.contains("CANONICAL_SOURCE_12345"), "{extracted}");
@@ -1852,53 +1935,7 @@ fn typst_compile_renders_canonical_figure_options_from_results() {
 
     let dir = tempdir_in_manifest("calepin-runtime-test-");
     write_runtime(dir.path()).unwrap();
-    let figures = dir.path().join(".calepin/paper/figures");
-    std::fs::create_dir_all(&figures).unwrap();
-    std::fs::write(
-            figures.join("fig-demo.svg"),
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#88c0d0"/></svg>"##,
-        )
-        .unwrap();
-    std::fs::write(
-            figures.join("fig-demo-2.svg"),
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><circle cx="60" cy="40" r="30" fill="#a3be8c"/></svg>"##,
-        )
-        .unwrap();
-    std::fs::create_dir_all(dir.path().join(".calepin/paper")).unwrap();
-    std::fs::write(
-        dir.path().join(".calepin/paper/results.json"),
-        r#"{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {
-    "fig-demo": {
-      "label": "fig-demo",
-      "engine": "python",
-      "status": "ok",
-      "items": [
-        {
-          "type": "display",
-          "data": {
-            "image/svg+xml": {
-              "path": "/.calepin/paper/figures/fig-demo.svg"
-            }
-          }
-        },
-        {
-          "type": "display",
-          "data": {
-            "image/svg+xml": {
-              "path": "/.calepin/paper/figures/fig-demo-2.svg"
-            }
-          }
-        }
-      ]
-    }
-  }
-}"#,
-    )
-    .unwrap();
+    write_svg_record(dir.path(), "fig-demo", 2, json!({}));
 
     let input = dir.path().join("paper.typ");
     let output = dir.path().join("paper.pdf");
@@ -1931,7 +1968,7 @@ print("ignored")
         dir.path(),
         &input,
         &output,
-        &["--input", "calepin-results=/.calepin/paper/results.json"],
+        &["--input", "calepin-results=/.calepin/paper/results.ipynb"],
     );
     assert!(output.exists());
     assert!(std::fs::metadata(&output).unwrap().len() > 0);
@@ -1952,7 +1989,7 @@ print("ignored")
 
 // --- `_merge-result-options` (finding 3.1) ---
 //
-// `write_figure_results_with_options` writes a schema-current results.json
+// `write_figure_results_with_options` writes a schema-current results.ipynb
 // with an `options` object, so unlike
 // `typst_compile_renders_canonical_figure_options_from_results` (whose
 // fixture predates `options` entirely) these tests actually exercise
@@ -2024,7 +2061,7 @@ fn typst_compile_merge_normalizes_stored_cap_location_to_an_alignment() {
 
     let dir = tempdir_in_manifest("calepin-runtime-test-");
     write_runtime(dir.path()).unwrap();
-    // `fig-cap-location` round-trips through `results.json` as the plain
+    // `fig-cap-location` round-trips through `results.ipynb` as the plain
     // string "top" (same as `fig-align`). Before the fix, `_merge-result-options`
     // handed that string straight to `figure.caption(position: ...)`, which
     // expects a real alignment and rejects a string: this chunk has no
@@ -2127,53 +2164,7 @@ fn typst_compile_html_renders_explicit_figure_grid_layout_from_results() {
 
     let dir = tempdir_in_manifest("calepin-runtime-test-");
     write_runtime(dir.path()).unwrap();
-    let figures = dir.path().join(".calepin/paper/figures");
-    std::fs::create_dir_all(&figures).unwrap();
-    std::fs::write(
-            figures.join("fig-demo.svg"),
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#88c0d0"/></svg>"##,
-        )
-        .unwrap();
-    std::fs::write(
-            figures.join("fig-demo-2.svg"),
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><circle cx="60" cy="40" r="30" fill="#a3be8c"/></svg>"##,
-        )
-        .unwrap();
-    std::fs::create_dir_all(dir.path().join(".calepin/paper")).unwrap();
-    std::fs::write(
-        dir.path().join(".calepin/paper/results.json"),
-        r#"{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {
-    "fig-demo": {
-      "label": "fig-demo",
-      "engine": "python",
-      "status": "ok",
-      "items": [
-        {
-          "type": "display",
-          "data": {
-            "image/svg+xml": {
-              "path": "/.calepin/paper/figures/fig-demo.svg"
-            }
-          }
-        },
-        {
-          "type": "display",
-          "data": {
-            "image/svg+xml": {
-              "path": "/.calepin/paper/figures/fig-demo-2.svg"
-            }
-          }
-        }
-      ]
-    }
-  }
-}"#,
-    )
-    .unwrap();
+    write_svg_record(dir.path(), "fig-demo", 2, json!({}));
 
     let input = dir.path().join("paper.typ");
     let output = dir.path().join("paper.html");
@@ -2204,7 +2195,7 @@ fn typst_compile_html_renders_explicit_figure_grid_layout_from_results() {
             "--input",
             "calepin-target=html",
             "--input",
-            "calepin-results=/.calepin/paper/results.json",
+            "calepin-results=/.calepin/paper/results.ipynb",
         ],
     );
     let html = std::fs::read_to_string(output).unwrap();
@@ -2227,40 +2218,7 @@ fn typst_compile_html_respects_figure_display_dimensions_from_results() {
 
     let dir = tempdir_in_manifest("calepin-runtime-test-");
     write_runtime(dir.path()).unwrap();
-    let figures = dir.path().join(".calepin/paper/figures");
-    std::fs::create_dir_all(&figures).unwrap();
-    std::fs::write(
-            figures.join("fig-demo.svg"),
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#88c0d0"/></svg>"##,
-        )
-        .unwrap();
-    std::fs::create_dir_all(dir.path().join(".calepin/paper")).unwrap();
-    std::fs::write(
-        dir.path().join(".calepin/paper/results.json"),
-        r#"{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {
-    "fig-demo": {
-      "label": "fig-demo",
-      "engine": "python",
-      "status": "ok",
-      "items": [
-        {
-          "type": "display",
-          "data": {
-            "image/svg+xml": {
-              "path": "/.calepin/paper/figures/fig-demo.svg"
-            }
-          }
-        }
-      ]
-    }
-  }
-}"#,
-    )
-    .unwrap();
+    write_svg_record(dir.path(), "fig-demo", 1, json!({}));
 
     let input = dir.path().join("paper.typ");
     let output = dir.path().join("paper.html");
@@ -2290,7 +2248,7 @@ fn typst_compile_html_respects_figure_display_dimensions_from_results() {
             "--input",
             "calepin-target=html",
             "--input",
-            "calepin-results=/.calepin/paper/results.json",
+            "calepin-results=/.calepin/paper/results.ipynb",
             "--input",
             "calepin-assets=http://127.0.0.1:3002",
         ],
@@ -2309,7 +2267,7 @@ fn typst_compile_html_respects_figure_display_dimensions_from_results() {
         "expected display height in HTML output:\n{html}"
     );
     assert!(
-        html.contains("http://127.0.0.1:3002/.calepin/paper/figures/fig-demo.svg"),
+        html.contains("data:image/svg+xml;base64,"),
         "expected asset server URL in HTML output:\n{html}"
     );
 }
@@ -2320,40 +2278,7 @@ fn typst_compile_html_accepts_css_string_figure_display_dimensions_from_results(
 
     let dir = tempdir_in_manifest("calepin-runtime-test-");
     write_runtime(dir.path()).unwrap();
-    let figures = dir.path().join(".calepin/paper/figures");
-    std::fs::create_dir_all(&figures).unwrap();
-    std::fs::write(
-            figures.join("fig-demo.svg"),
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#88c0d0"/></svg>"##,
-        )
-        .unwrap();
-    std::fs::create_dir_all(dir.path().join(".calepin/paper")).unwrap();
-    std::fs::write(
-        dir.path().join(".calepin/paper/results.json"),
-        r#"{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {
-    "fig-demo": {
-      "label": "fig-demo",
-      "engine": "python",
-      "status": "ok",
-      "items": [
-        {
-          "type": "display",
-          "data": {
-            "image/svg+xml": {
-              "path": "/.calepin/paper/figures/fig-demo.svg"
-            }
-          }
-        }
-      ]
-    }
-  }
-}"#,
-    )
-    .unwrap();
+    write_svg_record(dir.path(), "fig-demo", 1, json!({}));
 
     let input = dir.path().join("paper.typ");
     let output = dir.path().join("paper.html");
@@ -2383,7 +2308,7 @@ fn typst_compile_html_accepts_css_string_figure_display_dimensions_from_results(
             "--input",
             "calepin-target=html",
             "--input",
-            "calepin-results=/.calepin/paper/results.json",
+            "calepin-results=/.calepin/paper/results.ipynb",
         ],
     );
     let html = std::fs::read_to_string(output).unwrap();
@@ -2403,60 +2328,7 @@ fn typst_compile_paged_respects_string_figure_width_from_results() {
 
     let dir = tempdir_in_manifest("calepin-runtime-test-");
     write_runtime(dir.path()).unwrap();
-    let figures = dir.path().join(".calepin/paper/figures");
-    std::fs::create_dir_all(&figures).unwrap();
-    std::fs::write(
-        figures.join("fig-demo.svg"),
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="#88c0d0"/></svg>"##,
-    )
-    .unwrap();
-    std::fs::create_dir_all(dir.path().join(".calepin/paper")).unwrap();
-    std::fs::write(
-        dir.path().join(".calepin/paper/results.json"),
-        r#"{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {
-    "fig-demo": {
-      "label": "fig-demo",
-      "engine": "python",
-      "status": "ok",
-      "options": {
-        "echo": false,
-        "output": true,
-        "results": "render",
-        "warning": true,
-        "message": true,
-        "placeholder": true,
-        "fig-width": "10%",
-        "fig-height": null,
-        "fig-align": "center",
-        "fig-responsive": true,
-        "fig-link": null,
-        "fig-caption": null,
-        "fig-cap-location": null,
-        "fig-alt-text": null,
-        "fig-subcaptions": null,
-        "fig-layout-columns": null,
-        "fig-layout-rows": null,
-        "kind": null
-      },
-      "items": [
-        {
-          "type": "display",
-          "data": {
-            "image/svg+xml": {
-              "path": "/.calepin/paper/figures/fig-demo.svg"
-            }
-          }
-        }
-      ]
-    }
-  }
-}"#,
-    )
-    .unwrap();
+    write_svg_record(dir.path(), "fig-demo", 1, json!({"fig-width": "10%"}));
 
     let input = dir.path().join("paper.typ");
     let output = dir.path().join("paper.svg");
@@ -2477,7 +2349,7 @@ fn typst_compile_paged_respects_string_figure_width_from_results() {
         dir.path(),
         &input,
         &output,
-        &["--input", "calepin-results=/.calepin/paper/results.json"],
+        &["--input", "calepin-results=/.calepin/paper/results.ipynb"],
     );
     let svg = std::fs::read_to_string(output).unwrap();
     assert!(
@@ -2563,69 +2435,12 @@ fn typst_query_emits_crossref_labels_for_qmd_label() {
 }
 
 #[test]
-fn typst_query_emits_crossref_labels_for_trailing_fence_label_metadata() {
-    skip_if_no_typst!();
-
-    let dir = tempdir_in_manifest("calepin-runtime-test-");
-    write_runtime(dir.path()).unwrap();
-    let input = dir.path().join("paper.typ");
-    std::fs::write(
-        &input,
-        r##"#import ".calepin/calepin.typ"
-
-#calepin.chunk("r")[```r
-1+1
-``` #metadata((label: "fig-trailing")) <calepin-fence-label>]
-"##,
-    )
-    .unwrap();
-
-    let stdout = typst_query(dir.path(), &input, "<calepin-chunk>");
-    assert!(stdout.contains(r#""crossref-labels""#), "{stdout}");
-    assert!(stdout.contains(r#""fig-trailing""#), "{stdout}");
-    assert!(stdout.contains(r#""label": "fig-trailing""#), "{stdout}");
-}
-
-#[test]
 fn typst_compile_html_applies_default_figure_display_options_from_results() {
     skip_if_no_typst!();
 
     let dir = tempdir_in_manifest("calepin-runtime-test-");
     write_runtime(dir.path()).unwrap();
-    let figures = dir.path().join(".calepin/paper/figures");
-    std::fs::create_dir_all(&figures).unwrap();
-    std::fs::write(
-            figures.join("fig-demo.svg"),
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#88c0d0"/></svg>"##,
-        )
-        .unwrap();
-    std::fs::create_dir_all(dir.path().join(".calepin/paper")).unwrap();
-    std::fs::write(
-        dir.path().join(".calepin/paper/results.json"),
-        r#"{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {
-    "fig-demo": {
-      "label": "fig-demo",
-      "engine": "python",
-      "status": "ok",
-      "items": [
-        {
-          "type": "display",
-          "data": {
-            "image/svg+xml": {
-              "path": "/.calepin/paper/figures/fig-demo.svg"
-            }
-          }
-        }
-      ]
-    }
-  }
-}"#,
-    )
-    .unwrap();
+    write_svg_record(dir.path(), "fig-demo", 1, json!({}));
 
     let input = dir.path().join("paper.typ");
     let output = dir.path().join("paper.html");
@@ -2653,7 +2468,7 @@ fn typst_compile_html_applies_default_figure_display_options_from_results() {
             "--input",
             "calepin-target=html",
             "--input",
-            "calepin-results=/.calepin/paper/results.json",
+            "calepin-results=/.calepin/paper/results.ipynb",
         ],
     );
     let html = std::fs::read_to_string(output).unwrap();
@@ -2684,40 +2499,17 @@ fn typst_compile_output(
 /// Typst preview only shows a result whose stored source matches the chunk.
 const STREAM_FIXTURE_SOURCE: &str = r#"print("not executed by Typst")"#;
 
-fn write_stream_results_at(path: &Path, input: &str, label: &str, text: &str) {
-    let source = serde_json::to_string(STREAM_FIXTURE_SOURCE).unwrap();
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(
+fn write_stream_results_at(path: &Path, label: &str, text: &str) {
+    write_cells(
         path,
-        format!(
-            r#"{{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "{input}",
-  "chunks": {{
-    "{label}": {{
-      "label": "{label}",
-      "engine": "python",
-      "source": {source},
-      "status": "ok",
-      "items": [
-        {{ "type": "stream", "name": "stdout", "text": "{text}" }}
-      ]
-    }}
-  }}
-}}"#
-        ),
-    )
-    .unwrap();
+        json!([{"cell_type":"code","id":"stream","execution_count":null,
+        "source":STREAM_FIXTURE_SOURCE,"metadata":{"calepin":{"engine":"python","label":label,"status":"ok"}},
+        "outputs":[{"output_type":"stream","name":"stdout","text":text}]}]),
+    );
 }
 
 fn write_stream_results(dir: &Path, label: &str, text: &str) {
-    write_stream_results_at(
-        &dir.join(".calepin/paper/results.json"),
-        "paper.typ",
-        label,
-        text,
-    );
+    write_stream_results_at(&dir.join(".calepin/paper/results.ipynb"), label, text);
 }
 
 #[test]
@@ -2731,7 +2523,7 @@ fn typst_compile_root_facade_falls_back_to_active_notebook() {
     write_runtime(dir.path()).unwrap();
     let layout = crate::typst::testfixtures::layout(dir.path());
     write_stream_results(dir.path(), "greeting", "ACTIVE_RESULT_12345");
-    write_notebook_binding(&layout, &["python".to_string()]).unwrap();
+    write_notebook_binding(&layout).unwrap();
     publish_active_binding(&layout).unwrap();
 
     let input = dir.path().join("paper.typ");
@@ -2768,7 +2560,7 @@ fn typst_document_adapter_does_not_reprocess_explicit_chunk_body() {
     write_runtime(dir.path()).unwrap();
     let layout = crate::typst::testfixtures::layout(dir.path());
     write_stream_results(dir.path(), "greeting", "EXPLICIT_RESULT_12345");
-    write_notebook_binding(&layout, &["python".to_string()]).unwrap();
+    write_notebook_binding(&layout).unwrap();
     publish_active_binding(&layout).unwrap();
 
     let input = dir.path().join("paper.typ");
@@ -2802,11 +2594,10 @@ fn typst_compile_sys_inputs_override_active_notebook() {
     write_runtime(dir.path()).unwrap();
     let layout = crate::typst::testfixtures::layout(dir.path());
     write_stream_results(dir.path(), "greeting", "ACTIVE_RESULT_12345");
-    write_notebook_binding(&layout, &["python".to_string()]).unwrap();
+    write_notebook_binding(&layout).unwrap();
     publish_active_binding(&layout).unwrap();
     write_stream_results_at(
-        &dir.path().join(".calepin/injected/results.json"),
-        "injected.typ",
+        &dir.path().join(".calepin/injected/results.ipynb"),
         "greeting",
         "INJECTED_RESULT_67890",
     );
@@ -2826,7 +2617,10 @@ fn typst_compile_sys_inputs_override_active_notebook() {
         dir.path(),
         &input,
         &output,
-        &["--input", "calepin-results=/.calepin/injected/results.json"],
+        &[
+            "--input",
+            "calepin-results=/.calepin/injected/results.ipynb",
+        ],
     );
     let text = pdf_text(&output);
     assert!(text.contains("INJECTED_RESULT_67890"), "{text}");
@@ -2848,20 +2642,10 @@ fn typst_compile_notebook_facade_ignores_different_active_notebook() {
     let paper = crate::typst::paths::resolve_layout(&paper_input, Some(dir.path())).unwrap();
     let other = crate::typst::paths::resolve_layout(&other_input, Some(dir.path())).unwrap();
     write_runtime(dir.path()).unwrap();
-    write_stream_results_at(
-        &paper.results_path,
-        "paper.typ",
-        "greeting",
-        "ACTIVE_RESULT_12345",
-    );
-    write_stream_results_at(
-        &other.results_path,
-        "other.typ",
-        "greeting",
-        "BOUND_RESULT_67890",
-    );
-    write_notebook_binding(&paper, &["python".to_string()]).unwrap();
-    write_notebook_binding(&other, &["python".to_string()]).unwrap();
+    write_stream_results_at(&paper.results_path, "greeting", "ACTIVE_RESULT_12345");
+    write_stream_results_at(&other.results_path, "greeting", "BOUND_RESULT_67890");
+    write_notebook_binding(&paper).unwrap();
+    write_notebook_binding(&other).unwrap();
     publish_active_binding(&paper).unwrap();
 
     let output = dir.path().join("other.pdf");
@@ -2890,37 +2674,14 @@ fn write_figure_results(dir: &Path, label: &str) {
     write_figure_results_with_options(dir, label, "");
 }
 
-/// Writes a `results.json` figure item whose sole representation is `mime`,
-/// with the figure file at `figures/<label>.<ext>` holding `bytes`. Used to
-/// exercise figure formats besides SVG (the default `write_figure_results`
-/// fixture), such as JPEG or PDF.
-fn write_figure_results_with_mime(dir: &Path, label: &str, mime: &str, ext: &str, bytes: &[u8]) {
-    let figures = dir.join(".calepin/paper/figures");
-    std::fs::create_dir_all(&figures).unwrap();
-    std::fs::write(figures.join(format!("{label}.{ext}")), bytes).unwrap();
-    std::fs::create_dir_all(dir.join(".calepin/paper")).unwrap();
-    std::fs::write(
-        dir.join(".calepin/paper/results.json"),
-        format!(
-            r#"{{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {{
-    "{label}": {{
-      "label": "{label}",
-      "engine": "python",
-      "status": "ok",
-      "crossref-labels": [{{ "kind": "fig", "name": "{label}" }}],
-      "items": [
-        {{ "type": "display", "data": {{ "{mime}": {{ "path": "/.calepin/paper/figures/{label}.{ext}" }} }} }}
-      ]
-    }}
-  }}
-}}"#
-        ),
-    )
-    .unwrap();
+fn write_figure_results_with_mime(dir: &Path, label: &str, mime: &str, bytes: &[u8]) {
+    use base64::Engine;
+    write_image_record(
+        dir,
+        label,
+        json!({mime:base64::engine::general_purpose::STANDARD.encode(bytes)}),
+        "",
+    );
 }
 
 /// A minimal but valid single-page PDF, small enough to embed inline in a
@@ -2949,40 +2710,23 @@ startxref
 %%EOF";
 
 fn write_figure_results_with_options(dir: &Path, label: &str, options: &str) {
-    let figures = dir.join(".calepin/paper/figures");
-    std::fs::create_dir_all(&figures).unwrap();
-    std::fs::write(
-        figures.join(format!("{label}.svg")),
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#88c0d0"/></svg>"##,
-    )
-    .unwrap();
-    std::fs::create_dir_all(dir.join(".calepin/paper")).unwrap();
-    std::fs::write(
-        dir.join(".calepin/paper/results.json"),
-        format!(
-            r#"{{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {{
-    "{label}": {{
-      "label": "{label}",
-      "engine": "python",
-      "status": "ok",
-      {options}
-      "crossref-labels": [{{ "kind": "fig", "name": "{label}" }}],
-      "items": [
-        {{ "type": "display", "data": {{ "image/svg+xml": {{ "path": "/.calepin/paper/figures/{label}.svg" }} }} }}
-      ]
-    }}
-  }}
-}}"#
-        ),
-    )
-    .unwrap();
+    write_image_record(dir, label, json!({"image/svg+xml":SVG}), options);
 }
 
-const RELOCATE_RESULTS_INPUT: &str = "calepin-results=/.calepin/paper/results.json";
+fn write_image_record(dir: &Path, label: &str, data: serde_json::Value, options: &str) {
+    let meta: serde_json::Value = serde_json::from_str(&format!(
+        r#"{{{options} "label":"{label}", "engine":"python", "status":"ok",
+        "crossref-labels":[{{"kind":"fig","name":"{label}"}}]}}"#
+    ))
+    .unwrap();
+    write_cells(
+        dir.join(".calepin/paper/results.ipynb"),
+        json!([{"cell_type":"code","id":"plot","execution_count":null,
+        "source":"","metadata":{"calepin":meta},"outputs":[{"output_type":"display_data","metadata":{},"data":data}]}]),
+    );
+}
+
+const RELOCATE_RESULTS_INPUT: &str = "calepin-results=/.calepin/paper/results.ipynb";
 
 #[test]
 fn typst_compile_pdf_ua_relocated_figure_preserves_stored_alt_text() {
@@ -3014,7 +2758,7 @@ pass
     )
     .unwrap();
 
-    // The alt text exists only in results.json, matching a `fig-alt-text`
+    // The alt text exists only in results.ipynb, matching a `fig-alt-text`
     // option parsed from a fenced chunk header. PDF/UA compilation proves the
     // relocated image received it.
     typst_compile(
@@ -3031,39 +2775,12 @@ fn typst_compile_paged_grid_accepts_stored_string_track_sizes() {
 
     let dir = tempdir_in_manifest("calepin-runtime-test-");
     write_runtime(dir.path()).unwrap();
-    let figures = dir.path().join(".calepin/paper/figures");
-    std::fs::create_dir_all(&figures).unwrap();
-    for name in ["fig-panels.svg", "fig-panels-2.svg"] {
-        std::fs::write(
-            figures.join(name),
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#88c0d0"/></svg>"##,
-        )
-        .unwrap();
-    }
-    std::fs::write(
-        dir.path().join(".calepin/paper/results.json"),
-        r#"{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {
-    "fig-panels": {
-      "label": "fig-panels",
-      "engine": "python",
-      "status": "ok",
-      "options": {
-        "fig-layout-columns": ["1fr", "1fr"],
-        "fig-alt-text": "Two panels"
-      },
-      "items": [
-        { "type": "display", "data": { "image/svg+xml": { "path": "/.calepin/paper/figures/fig-panels.svg" } } },
-        { "type": "display", "data": { "image/svg+xml": { "path": "/.calepin/paper/figures/fig-panels-2.svg" } } }
-      ]
-    }
-  }
-}"#,
-    )
-    .unwrap();
+    write_svg_record(
+        dir.path(),
+        "fig-panels",
+        2,
+        json!({"fig-layout-columns": ["1fr", "1fr"], "fig-alt-text": "Two panels"}),
+    );
 
     let input = dir.path().join("paper.typ");
     let output = dir.path().join("paper.pdf");
@@ -3098,30 +2815,41 @@ fn typst_compile_pdf_ua_table_figure_uses_stored_alt_text() {
     let dir = tempdir_in_manifest("calepin-runtime-test-");
     write_runtime(dir.path()).unwrap();
     std::fs::create_dir_all(dir.path().join(".calepin/paper")).unwrap();
-    std::fs::write(
-        dir.path().join(".calepin/paper/results.json"),
-        r#"{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {
-    "tbl-summary": {
-      "label": "tbl-summary",
-      "engine": "python",
-      "status": "ok",
-      "options": {
-        "tbl-caption": "First rows",
-        "fig-alt-text": "Table of the first rows of the data set"
-      },
-      "crossref-labels": [{ "kind": "tbl", "name": "tbl-summary" }],
-      "items": [
-        { "type": "stream", "text": "a b\n1 2\n" }
-      ]
-    }
-  }
-}"#,
-    )
-    .unwrap();
+    write_cells(
+        dir.path().join(".calepin/paper/results.ipynb"),
+        json!([
+         {
+          "cell_type": "code",
+          "execution_count": null,
+          "id": "tbl-summary",
+          "source": "",
+          "metadata": {
+           "calepin": {
+            "label": "tbl-summary",
+            "engine": "python",
+            "status": "ok",
+            "options": {
+             "tbl-caption": "First rows",
+             "fig-alt-text": "Table of the first rows of the data set"
+            },
+            "crossref-labels": [
+             {
+              "kind": "tbl",
+              "name": "tbl-summary"
+             }
+            ]
+           }
+          },
+          "outputs": [
+           {
+            "output_type": "stream",
+            "name": "stdout",
+            "text": "a b\n1 2\n"
+           }
+          ]
+         }
+        ]),
+    );
 
     let input = dir.path().join("paper.typ");
     let output = dir.path().join("paper.pdf");
@@ -3400,7 +3128,7 @@ fn typst_compile_hidden_results_alias_suppresses_inline_output() {
         r##"#import ".calepin/calepin.typ"
 
 #calepin.chunk("python", label: "greeting", echo: true, results: "hidden")[`
-pass
+print("not executed by Typst")
 `]
 
 The result appears only at the relocation:
@@ -3420,7 +3148,7 @@ The result appears only at the relocation:
     let count = extracted.matches("ALIAS_12345").count();
     assert_eq!(count, 1, "expected relocated output once: {extracted}");
     assert!(
-        extracted.contains("pass"),
+        extracted.contains("not executed"),
         "expected visible source: {extracted}"
     );
 }
@@ -3715,34 +3443,53 @@ fn typst_compile_html_relocates_hidden_chunk_with_stored_options() {
     let dir = tempdir_in_manifest("calepin-runtime-test-");
     write_runtime(dir.path()).unwrap();
     std::fs::create_dir_all(dir.path().join(".calepin/paper")).unwrap();
-    // Realistic results.json: the chunk's stored options carry results: "hide",
+    // Realistic results.ipynb: the chunk's stored options carry results: "hide",
     // which the HTML merge path re-reads. The relocation must still show it.
-    std::fs::write(
-        dir.path().join(".calepin/paper/results.json"),
-        r#"{
-  "schema": 1,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {
-    "greeting": {
-      "label": "greeting",
-      "engine": "python",
-      "status": "ok",
-      "options": {
-        "echo": false, "output": true, "results": "hide", "warning": true,
-        "message": true, "placeholder": true, "fig-width": null, "fig-height": null,
-        "fig-align": null, "fig-responsive": null, "fig-link": null, "fig-caption": null,
-        "fig-cap-location": null, "fig-alt-text": null, "fig-subcaptions": null,
-        "fig-layout-columns": null, "fig-layout-rows": null, "kind": null
-      },
-      "items": [
-        { "type": "stream", "name": "stdout", "text": "HTMLRELOCATE_12345" }
-      ]
-    }
-  }
-}"#,
-    )
-    .unwrap();
+    write_cells(
+        dir.path().join(".calepin/paper/results.ipynb"),
+        json!([
+         {
+          "cell_type": "code",
+          "execution_count": null,
+          "id": "greeting",
+          "source": "",
+          "metadata": {
+           "calepin": {
+            "label": "greeting",
+            "engine": "python",
+            "status": "ok",
+            "options": {
+             "echo": false,
+             "output": true,
+             "results": "hide",
+             "warning": true,
+             "message": true,
+             "placeholder": true,
+             "fig-width": null,
+             "fig-height": null,
+             "fig-align": null,
+             "fig-responsive": null,
+             "fig-link": null,
+             "fig-caption": null,
+             "fig-cap-location": null,
+             "fig-alt-text": null,
+             "fig-subcaptions": null,
+             "fig-layout-columns": null,
+             "fig-layout-rows": null,
+             "kind": null
+            }
+           }
+          },
+          "outputs": [
+           {
+            "output_type": "stream",
+            "name": "stdout",
+            "text": "HTMLRELOCATE_12345"
+           }
+          ]
+         }
+        ]),
+    );
 
     let input = dir.path().join("paper.typ");
     let output = dir.path().join("paper.html");
@@ -3785,13 +3532,7 @@ fn typst_compile_html_jpeg_figure_renders_img_tag() {
     write_runtime(dir.path()).unwrap();
     // The HTML target writes a plain `<img src=...>` tag rather than decoding
     // the bytes itself, so a placeholder JPEG payload is enough here.
-    write_figure_results_with_mime(
-        dir.path(),
-        "fig-photo",
-        "image/jpeg",
-        "jpg",
-        b"not-a-real-jpeg",
-    );
+    write_figure_results_with_mime(dir.path(), "fig-photo", "image/jpeg", b"not-a-real-jpeg");
 
     let input = dir.path().join("paper.typ");
     let output = dir.path().join("paper.html");
@@ -3823,7 +3564,7 @@ pass
     );
     let html = std::fs::read_to_string(output).unwrap();
     assert!(
-        html.contains("fig-photo.jpg"),
+        html.contains("data:image/jpeg;base64,"),
         "expected an <img> tag referencing the jpeg figure: {html}"
     );
 }
@@ -3838,7 +3579,6 @@ fn typst_compile_html_pdf_figure_errors_with_clear_message() {
         dir.path(),
         "fig-report",
         "application/pdf",
-        "pdf",
         MINIMAL_PDF_BYTES,
     );
 
@@ -3896,7 +3636,6 @@ fn typst_compile_paged_pdf_figure_renders() {
         dir.path(),
         "fig-report",
         "application/pdf",
-        "pdf",
         MINIMAL_PDF_BYTES,
     );
 
@@ -4161,34 +3900,14 @@ Body#calepin.elements.sidenote[#metadata("INSIDE_NOTE")<note-probe>] and
 /// Results holding two source segments, each followed by the output it
 /// produced: what an engine that segments its source (R, Python) reports.
 fn write_segmented_results(dir: &Path, label: &str, options: &str) {
-    let path = dir.join(".calepin/paper/results.json");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &path,
-        format!(
-            r#"{{
-  "schema": 2,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {{
-    "{label}": {{
-      "label": "{label}",
-      "engine": "python",
-      "source": "SEGONE_12345\nSEGTWO_12345",
-      "status": "ok",
-      "options": {{ {options} }},
-      "items": [
-        {{ "type": "source", "text": "SEGONE_12345" }},
-        {{ "type": "stream", "name": "stdout", "text": "OUTONE_12345" }},
-        {{ "type": "source", "text": "SEGTWO_12345" }},
-        {{ "type": "stream", "name": "stdout", "text": "OUTTWO_12345" }}
-      ]
-    }}
-  }}
-}}"#
-        ),
-    )
-    .unwrap();
+    let options: serde_json::Value = serde_json::from_str(&format!("{{{options}}}")).unwrap();
+    write_cells(
+        dir.join(".calepin/paper/results.ipynb"),
+        json!([{"cell_type":"code","id":"segments","execution_count":null,
+        "source":"SEGONE_12345\nSEGTWO_12345","metadata":{"calepin":{"label":label,"engine":"python","status":"ok","options":options,
+        "events":[{"source":"SEGONE_12345"},{"output":0},{"source":"SEGTWO_12345"},{"output":1}]}},
+        "outputs":[{"output_type":"stream","name":"stdout","text":"OUTONE_12345"},{"output_type":"stream","name":"stdout","text":"OUTTWO_12345"}]}]),
+    );
 }
 
 fn marker_order(text: &str, markers: &[&str]) -> Vec<usize> {
@@ -4335,34 +4054,58 @@ fn typst_compile_echoes_whole_source_when_segments_do_not_cover_it() {
 
     let dir = tempdir_in_manifest("calepin-runtime-test-");
     write_runtime(dir.path()).unwrap();
-    let path = dir.path().join(".calepin/paper/results.json");
+    let path = dir.path().join(".calepin/paper/results.ipynb");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     // An engine stops reporting source at the statement that raised, so the
     // segments here cover less than the chunk holds.
-    std::fs::write(
+    write_cells(
         &path,
-        r#"{
-  "schema": 2,
-  "calepin_version": "test",
-  "input": "paper.typ",
-  "chunks": {
-    "segments": {
-      "label": "segments",
-      "engine": "python",
-      "source": "SEGONE_12345\nSEGTWO_12345\nSEGTHREE_12345",
-      "status": "error",
-      "options": { "echo": true },
-      "items": [
-        { "type": "source", "text": "SEGONE_12345" },
-        { "type": "stream", "name": "stdout", "text": "OUTONE_12345" },
-        { "type": "source", "text": "SEGTWO_12345" },
-        { "type": "error", "name": "error", "message": "BOOM_12345" }
-      ]
-    }
-  }
-}"#,
-    )
-    .unwrap();
+        json!([
+         {
+          "cell_type": "code",
+          "execution_count": null,
+          "id": "segments",
+          "source": "SEGONE_12345\nSEGTWO_12345\nSEGTHREE_12345",
+          "metadata": {
+           "calepin": {
+            "label": "segments",
+            "engine": "python",
+            "status": "error",
+            "options": {
+             "echo": true
+            },
+            "events": [
+             {
+              "source": "SEGONE_12345"
+             },
+             {
+              "output": 0
+             },
+             {
+              "source": "SEGTWO_12345"
+             },
+             {
+              "output": 1
+             }
+            ]
+           }
+          },
+          "outputs": [
+           {
+            "output_type": "stream",
+            "name": "stdout",
+            "text": "OUTONE_12345"
+           },
+           {
+            "output_type": "error",
+            "ename": "Error",
+            "evalue": "BOOM_12345",
+            "traceback": []
+           }
+          ]
+         }
+        ]),
+    );
 
     let input = dir.path().join("paper.typ");
     let output = dir.path().join("paper.pdf");

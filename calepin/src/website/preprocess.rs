@@ -11,9 +11,9 @@ use anyhow::{anyhow, Context, Result};
 use crate::html::HtmlSyntaxTheme;
 use crate::typst::paths::project_relative_path;
 use crate::typst::preprocess::{
-    execute_preprocess_plan_with_chunk_progress, prepare_preprocess_plan, preprocess_cached_output,
-    preprocess_plan_cache_hit, preprocess_plan_chunk_count, PreprocessOptions, PreprocessOutput,
-    PreprocessPlan,
+    execute_preprocess_plan_with_chunk_progress, prepare_preprocess_plan,
+    preprocess_plan_cache_hit, preprocess_plan_chunk_count, refresh_cached_preprocess_output,
+    PreprocessOptions, PreprocessOutput, PreprocessPlan,
 };
 use crate::utils::progress::{Progress, ProgressManager};
 
@@ -132,12 +132,16 @@ pub(super) struct WebsitePreprocessOptions<'a> {
     pub(super) quiet: bool,
     pub(super) timeout: Option<u64>,
     pub(super) config_overrides: &'a [String],
+    pub(super) typst_args: &'a [String],
     pub(super) fallback_theme: crate::theme::ThemeSelection,
     pub(super) html_syntax_theme: HtmlSyntaxTheme,
     pub(super) asset_dir: &'a Path,
     pub(super) parallelism: Option<usize>,
     pub(super) progress: ProgressManager,
     pub(super) force: bool,
+    /// The site's output directory, unless pages are written beside their
+    /// sources.
+    pub(super) out_dir: Option<&'a Path>,
 }
 
 enum WebsitePreprocessWork {
@@ -176,12 +180,17 @@ pub(super) fn preprocess_documents(
                 html_syntax_theme: Some(options.html_syntax_theme.clone()),
                 asset_dir: Some(options.asset_dir.to_path_buf()),
                 config_overrides: options.config_overrides.to_vec(),
+                typst_args: options.typst_args.to_vec(),
                 force: options.force,
+                output: options.out_dir.map(Path::to_path_buf),
+                entries: None,
+                lock: false,
             })
             .with_context(|| format!("failed to scan {}", input.display()))?;
             let work = if preprocess_plan_cache_hit(&mut plan)? {
                 page_progress.finish(format!("[cache] scan {rel}"));
-                WebsitePreprocessWork::Cached(Box::new(preprocess_cached_output(plan)))
+                let output = refresh_cached_preprocess_output(plan)?;
+                WebsitePreprocessWork::Cached(Box::new(output))
             } else {
                 let chunk_count = preprocess_plan_chunk_count(&plan);
                 let chunk_label = chunk_count_label(chunk_count);

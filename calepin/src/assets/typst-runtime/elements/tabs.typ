@@ -1,4 +1,4 @@
-#import "../core/target.typ": _is-html, _is-query
+#import "../core/target.typ": _by-target, _is-query
 #import "../core/assets.typ": _js-string-literal
 
 #let _asset-config = state("calepin-elements-tabs-assets", none)
@@ -154,7 +154,8 @@
     return body
   }
 
-  if _is-html() {
+  _by-target(web => {
+    if not web { return body }
     let classes = html-attrs.at("class", default: "")
     let attrs-class = if classes == "" {
       html-class
@@ -179,13 +180,11 @@
       ..scroll-attrs,
       ..group-attrs,
     )
-    return [
+    [
       #_asset_once(module-url)
       #std.html.elem(html-tag, attrs: attrs)[#body]
     ]
-  }
-
-  body
+  })
 }
 
 #let tab(
@@ -216,17 +215,13 @@
     return body
   }
 
-  if _is-html() {
-    return _html-tab(label, name, active, disabled, attrs, panel-attrs, body)
-  }
-
-  if disabled {
-    return none
-  }
-
-  block(width: 100%, breakable: true)[
-    #strong[#label]
-    #v(0.35em)
-    #body
-  ]
+  _by-target(web => if web {
+    _html-tab(label, name, active, disabled, attrs, panel-attrs, body)
+  } else if not disabled {
+    block(width: 100%, breakable: true)[
+      #strong[#label]
+      #v(0.35em)
+      #body
+    ]
+  })
 }

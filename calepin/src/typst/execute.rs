@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Context, Result};
-use serde_json::{json, Value};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -8,12 +9,13 @@ use crate::engines::{
     self, jupyter::JupyterBridgeSession, python::PythonSession, r::RSession, EngineContext,
     EngineResult,
 };
-use crate::typst::io::write_if_changed;
+
 use crate::typst::model::{
-    artifact_label_stem, ChunkResultDocument, ChunkSpec, ChunkStatus, DiagnosticLevel, EngineName,
-    FigureSpec, ResultItem, ResultItemName, ResultItemType, ResultsMode, DEFAULT_FIG_DEVICE_ASPECT,
-    DEFAULT_FIG_DEVICE_DPI, DEFAULT_FIG_DEVICE_WIDTH,
+    ChunkResultDocument, ChunkSpec, ChunkStatus, DiagnosticLevel, EngineName, FigureSpec,
+    ResultItem, ResultItemName, ResultItemType, DEFAULT_FIG_DEVICE_ASPECT, DEFAULT_FIG_DEVICE_DPI,
+    DEFAULT_FIG_DEVICE_WIDTH,
 };
+use crate::typst::preprocess::is_whole_image;
 
 const PRELUDE_FIG_WIDTH: f64 = DEFAULT_FIG_DEVICE_WIDTH;
 const PRELUDE_FIG_HEIGHT: f64 = DEFAULT_FIG_DEVICE_WIDTH * DEFAULT_FIG_DEVICE_ASPECT;
@@ -72,7 +74,6 @@ impl EnginePool {
         &mut self,
         chunk: &ChunkSpec,
         figures_dir: &Path,
-        artifact_path: impl Fn(&Path) -> Result<String>,
     ) -> Result<ChunkResultDocument> {
         if !chunk.exec_options.eval {
             return Ok(chunk_result_document(
@@ -101,31 +102,29 @@ impl EnginePool {
             cwarn!("{message}");
             return Ok(unavailable_chunk_result_document(chunk));
         }
-        let items =
-            normalize_engine_results(chunk, figures_dir, &figure, engine_results, artifact_path)
-                .map_err(|err| {
-                    anyhow!(
-                        "failed to normalize results for chunk `{}`: {err}",
-                        chunk.label
-                    )
-                })?;
-        let has_error = items
+        let items = normalize_engine_results(chunk, &figure, engine_results).map_err(|err| {
+            anyhow!(
+                "failed to normalize results for chunk `{}`: {err}",
+                chunk.label
+            )
+        })?;
+        let failure = items
             .iter()
-            .any(|item| item.item_type == ResultItemType::Error);
-        if has_error && (!chunk.exec_options.error || !chunk.exec_options.store_set.is_empty()) {
-            let message = items
-                .iter()
-                .find(|item| item.item_type == ResultItemType::Error)
-                .and_then(|item| item.message.as_deref())
-                .unwrap_or("execution failed");
-            return Err(anyhow!("chunk `{}` failed: {}", chunk.label, message));
-        }
-        if !has_error {
+            .find(|item| item.item_type == ResultItemType::Error);
+        if let Some(error) = failure {
+            if !chunk.exec_options.error || !chunk.exec_options.store_set.is_empty() {
+                return Err(anyhow!(
+                    "chunk `{}` failed: {}",
+                    chunk.label,
+                    failure_message(error)
+                ));
+            }
+        } else {
             self.capture_store_values(chunk)?;
         }
         Ok(chunk_result_document(
             chunk,
-            if has_error {
+            if failure.is_some() {
                 ChunkStatus::Error
             } else {
                 ChunkStatus::Ok
@@ -155,10 +154,12 @@ impl EnginePool {
         } else {
             let mut ctx = match self.context_for(engine.clone()) {
                 Ok(ctx) => ctx,
-                Err(err) if is_unavailable_engine_error(&err) => {
-                    return Ok(vec![EngineResult::Unavailable(err.to_string())]);
+                Err(err) => {
+                    return match missing_tool(&err) {
+                        Some(reason) => Ok(vec![EngineResult::Unavailable(reason)]),
+                        None => Err(anyhow!("{}: {err}", execution_context(chunk))),
+                    }
                 }
-                Err(err) => return Err(anyhow!("{}: {err}", execution_context(chunk))),
             };
             engines::execute_chunk(
                 source,
@@ -375,7 +376,7 @@ fn unavailable_reason(results: &[EngineResult]) -> Option<&str> {
 ///
 /// A fence may pin a version (`julia-1`, `julia-1.11`), so the kernel name is
 /// compared on the part before the first `-`.
-fn is_documented_engine(engine: &EngineName) -> bool {
+pub(crate) fn is_documented_engine(engine: &EngineName) -> bool {
     match engine {
         EngineName::R | EngineName::Python | EngineName::Diagram(_) => true,
         EngineName::Jupyter(kernel) => {
@@ -405,9 +406,8 @@ fn unavailable_chunk_result_document(chunk: &ChunkSpec) -> ChunkResultDocument {
     // is not a chunk at all (issue #108).
     //
     // The gap this leaves is deliberate: a ```ruby fence on a machine that lost
-    // its kernel is indistinguishable from prose without probing
-    // `jupyter kernelspec list` on every build, which is not a cost worth
-    // paying here.
+    // its kernel is indistinguishable from prose. Once a kernel appears, the
+    // document runs again (see `preprocess/missing_tools.rs`).
     let status = if is_documented_engine(&chunk.engine) {
         ChunkStatus::Skipped
     } else {
@@ -424,9 +424,9 @@ fn unavailable_chunk_result_document(chunk: &ChunkSpec) -> ChunkResultDocument {
     }
 }
 
-fn is_unavailable_engine_error(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        let message = cause.to_string();
+/// The part of an error that says that a tool of the engine is not installed.
+fn missing_tool(error: &anyhow::Error) -> Option<String> {
+    error.chain().map(ToString::to_string).find(|message| {
         message.contains("executable not found")
             || message.contains("not found on PATH")
             || message.contains("jupyter_client Python package not found")
@@ -611,194 +611,171 @@ fn terminal_text(text: String) -> String {
     }
 }
 
+fn failure_message(item: &ResultItem) -> String {
+    if let Some(trace) = &item.traceback {
+        let message = trace.join("\n");
+        if !message.trim().is_empty() {
+            return message;
+        }
+    }
+    let message = [item.error_name.as_deref(), item.message.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(": ");
+    if message.is_empty() {
+        "execution failed".into()
+    } else {
+        message
+    }
+}
+
 fn normalize_engine_results(
     chunk: &ChunkSpec,
-    figures_dir: &Path,
     figure: &FigureSpec,
     engine_results: Vec<EngineResult>,
-    artifact_path: impl Fn(&Path) -> Result<String>,
 ) -> Result<Vec<ResultItem>> {
-    ResultNormalizer {
-        chunk,
-        figures_dir,
-        figure,
-        artifact_path,
-        items: Vec::new(),
-        typst_result_index: 1,
-        plot_index: 1,
-    }
-    .normalize(engine_results)
-}
-
-struct ResultNormalizer<'a, F>
-where
-    F: Fn(&Path) -> Result<String>,
-{
-    chunk: &'a ChunkSpec,
-    figures_dir: &'a Path,
-    figure: &'a FigureSpec,
-    artifact_path: F,
-    items: Vec<ResultItem>,
-    typst_result_index: usize,
-    plot_index: usize,
-}
-
-impl<'a, F> ResultNormalizer<'a, F>
-where
-    F: Fn(&Path) -> Result<String>,
-{
-    fn normalize(mut self, engine_results: Vec<EngineResult>) -> Result<Vec<ResultItem>> {
-        for result in engine_results {
-            // Whatever an engine prints was written for a terminal; the
-            // document gets the text a terminal would show, without control
-            // sequences that PDF shows as junk and HTML cannot hold (#137).
-            let result = match result {
-                EngineResult::Output(text) => EngineResult::Output(terminal_text(text)),
-                EngineResult::Warning(text) => EngineResult::Warning(terminal_text(text)),
-                EngineResult::Message(text) => EngineResult::Message(terminal_text(text)),
-                EngineResult::Error(text) => EngineResult::Error(terminal_text(text)),
-                other => other,
-            };
-            match result {
-                EngineResult::Source(lines) => self.push_source(lines),
-                EngineResult::Unavailable(_) => {}
-                EngineResult::Output(text) => self.push_output(text)?,
-                EngineResult::Warning(text) => {
-                    self.items
-                        .push(ResultItem::diagnostic(DiagnosticLevel::Warning, text));
+    let mut items = Vec::new();
+    for result in engine_results {
+        // Whatever an engine prints was written for a terminal; the
+        // document gets the text a terminal would show, without control
+        // sequences that PDF shows as junk and HTML cannot hold (#137).
+        let result = match result {
+            EngineResult::Output(text) => EngineResult::Output(terminal_text(text)),
+            EngineResult::Warning(text) => EngineResult::Warning(terminal_text(text)),
+            EngineResult::Message(text) => EngineResult::Message(terminal_text(text)),
+            EngineResult::Error(text) => EngineResult::Error(terminal_text(text)),
+            other => other,
+        };
+        match result {
+            EngineResult::Source(lines) => {
+                let text = lines.join("\n");
+                if !text.trim().is_empty() {
+                    items.push(ResultItem::source(text));
                 }
-                EngineResult::Message(text) => {
-                    self.items
-                        .push(ResultItem::diagnostic(DiagnosticLevel::Message, text));
+            }
+            EngineResult::Unavailable(_) => {}
+            EngineResult::Output(text) => {
+                items.push(ResultItem::stream(ResultItemName::Stdout, text))
+            }
+            EngineResult::Warning(text) => {
+                items.push(ResultItem::diagnostic(DiagnosticLevel::Warning, text))
+            }
+            EngineResult::Message(text) => {
+                items.push(ResultItem::diagnostic(DiagnosticLevel::Message, text))
+            }
+            EngineResult::Error(text) => items.push(ResultItem::error(text)),
+            EngineResult::Rich(mut bundle) if bundle["output_type"] == "error" => {
+                let mut item = ResultItem::error(terminal_text(serde_json::from_value(
+                    bundle["evalue"].take(),
+                )?));
+                item.error_name = Some(terminal_text(serde_json::from_value(
+                    bundle["ename"].take(),
+                )?));
+                let trace: Vec<String> = serde_json::from_value(bundle["traceback"].take())?;
+                item.traceback = Some(trace.into_iter().map(terminal_text).collect());
+                items.push(item);
+            }
+            EngineResult::Rich(mut bundle) => {
+                let mut data: super::model::MimeData =
+                    serde_json::from_value(bundle["data"].take())?;
+                // Match the native engines: a table chunk must not capture plots.
+                if chunk.label.starts_with("tbl-") {
+                    data.retain(|mime, _| !mime.starts_with("image/") && mime != "application/pdf");
                 }
-                EngineResult::Error(text) => self.items.push(ResultItem::error(text)),
-                EngineResult::Plot(path) => self.push_plot(path)?,
+                let before = data.len();
+                data.retain(|mime, value| is_notebook_value(mime, value));
+                if data.len() < before {
+                    items.push(ResultItem::diagnostic(
+                        DiagnosticLevel::Warning,
+                        "The kernel sent data that a notebook cannot hold.",
+                    ));
+                }
+                let before = data.len();
+                data.retain(|mime, value| is_readable_image(mime, value));
+                if data.len() < before {
+                    items.push(ResultItem::diagnostic(
+                        DiagnosticLevel::Warning,
+                        "The kernel sent an empty or invalid image.",
+                    ));
+                }
+                if data.is_empty() {
+                    continue;
+                }
+                if let Some(Value::String(text)) = data.get_mut("text/plain") {
+                    *text = terminal_text(std::mem::take(text));
+                }
+                let mut item = ResultItem {
+                    item_type: if bundle["output_type"] == "execute_result" {
+                        ResultItemType::Result
+                    } else {
+                        ResultItemType::Display
+                    },
+                    execution_count: bundle["execution_count"].as_u64(),
+                    metadata: serde_json::from_value(bundle["metadata"].take())?,
+                    ..Default::default()
+                };
+                if data.contains_key(figure.mime_type()) {
+                    item.metadata
+                        .insert("calepin_mime".into(), Value::from(figure.mime_type()));
+                }
+                item.data = Some(data);
+                items.push(item);
+            }
+            EngineResult::Plot(path) => {
+                validate_plot_artifact_format(&path, figure, &chunk.label)?;
+                let bytes = std::fs::read(&path)
+                    .with_context(|| format!("failed to read plot artifact {}", path.display()))?;
+                let mime = figure.mime_type();
+                let value = if mime == "image/svg+xml" {
+                    String::from_utf8(bytes).context("SVG must be UTF-8")?
+                } else {
+                    STANDARD.encode(bytes)
+                };
+                items.push(ResultItem::rich_data(
+                    ResultItemType::Display,
+                    mime,
+                    Value::String(value),
+                ));
             }
         }
-        Ok(self.items)
     }
+    Ok(items)
+}
 
-    /// Engines that segment their source announce each segment before the
-    /// output it produced. The runtime interleaves code and output from these;
-    /// an engine that emits a single whole-source segment renders exactly as it
-    /// did before, with all output after the code.
-    fn push_source(&mut self, lines: Vec<String>) {
-        let text = lines.join("\n");
-        if text.trim().is_empty() {
-            return;
-        }
-        self.items.push(ResultItem::source(text));
-    }
-
-    fn push_output(&mut self, text: String) -> Result<()> {
-        if matches!(self.chunk.display_options.results, ResultsMode::Typst) {
-            let value = self.write_typst_result(text)?;
-            self.items.push(ResultItem::rich_data(
-                ResultItemType::Display,
-                "text/x-typst",
-                value,
-            ));
-        } else {
-            self.items
-                .push(ResultItem::stream(ResultItemName::Stdout, text));
-        }
-        Ok(())
-    }
-
-    fn write_typst_result(&mut self, text: String) -> Result<Value> {
-        let label_stem = artifact_label_stem(&self.chunk.label);
-        let filename = if self.typst_result_index == 1 {
-            format!("{label_stem}.typ")
-        } else {
-            format!("{label_stem}-{}.typ", self.typst_result_index)
-        };
-        self.typst_result_index += 1;
-        let artifact = self.figures_dir.join(filename);
-        write_if_changed(&artifact, text)
-            .with_context(|| format!("failed to write Typst result {}", artifact.display()))?;
-        Ok(json!({ "path": (self.artifact_path)(&artifact)? }))
-    }
-
-    fn push_plot(&mut self, path: PathBuf) -> Result<()> {
-        let artifact = normalize_plot_path(
-            &self.chunk.label,
-            self.figures_dir,
-            self.figure,
-            &path,
-            self.plot_index,
-        )
-        .map_err(|err| {
-            anyhow!(
-                "failed to normalize plot artifact path for chunk `{}`: {err}",
-                self.chunk.label
-            )
-        })?;
-        self.plot_index += 1;
-        self.items.push(ResultItem::rich_data(
-            ResultItemType::Display,
-            self.figure.mime_type().to_string(),
-            json!({ "path": (self.artifact_path)(&artifact)? }),
-        ));
-        Ok(())
+/// Whether nbformat allows this value: only JSON types may hold something other
+/// than text.
+fn is_notebook_value(mime: &str, value: &Value) -> bool {
+    let json = mime
+        .strip_prefix("application/")
+        .is_some_and(|name| name == "json" || name.ends_with("+json"));
+    json || match value {
+        Value::String(_) => true,
+        Value::Array(lines) => lines.iter().all(Value::is_string),
+        _ => false,
     }
 }
 
-fn normalize_plot_path(
-    label: &str,
-    figures_dir: &Path,
-    figure: &FigureSpec,
-    path: &Path,
-    index: usize,
-) -> Result<PathBuf> {
-    let target = figures_dir.join(plot_artifact_filename(label, figure, index));
-    if !path.exists() {
-        return Err(anyhow!("plot artifact `{}` does not exist", path.display()));
+/// False for an image that Typst could not show. Saving one would make every
+/// later render of the document fail.
+fn is_readable_image(mime: &str, value: &Value) -> bool {
+    if !matches!(
+        mime,
+        "image/svg+xml" | "image/png" | "image/jpeg" | "application/pdf"
+    ) {
+        return true;
     }
-    validate_plot_artifact_format(path, figure, label)?;
-    if plot_paths_equivalent(path, &target)? {
-        return Ok(target);
+    let Some(text) = value.as_str() else {
+        return false;
+    };
+    if mime == "image/svg+xml" {
+        return is_whole_image(mime, text.as_bytes());
     }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
-    }
-    std::fs::copy(path, &target).with_context(|| {
-        format!(
-            "failed to copy plot artifact `{}` to `{}`",
-            path.display(),
-            target.display()
-        )
-    })?;
-    std::fs::remove_file(path)
-        .with_context(|| format!("failed to remove source plot artifact `{}`", path.display()))?;
-    Ok(target)
-}
-
-fn plot_paths_equivalent(source: &Path, target: &Path) -> Result<bool> {
-    if source == target {
-        return Ok(true);
-    }
-    if !target.exists() {
-        return Ok(false);
-    }
-
-    let source = std::fs::canonicalize(source)
-        .with_context(|| format!("failed to resolve plot artifact `{}`", source.display()))?;
-    let target = std::fs::canonicalize(target)
-        .with_context(|| format!("failed to resolve plot artifact `{}`", target.display()))?;
-    Ok(source == target)
-}
-
-fn plot_artifact_filename(label: &str, figure: &FigureSpec, index: usize) -> String {
-    if index <= 1 {
-        figure.artifact_filename(label)
-    } else {
-        format!(
-            "{}-{index}.{}",
-            artifact_label_stem(label),
-            figure.extension()
-        )
-    }
+    let compact: String = text.split_ascii_whitespace().collect();
+    STANDARD
+        .decode(compact)
+        .is_ok_and(|bytes| is_whole_image(mime, &bytes))
 }
 
 fn validate_plot_artifact_format(path: &Path, figure: &FigureSpec, label: &str) -> Result<()> {
@@ -852,22 +829,12 @@ mod tests {
         FigureSpec::from_exec_options(&chunk.engine, &chunk.exec_options).unwrap()
     }
 
-    fn unused_artifact_path(_: &Path) -> Result<String> {
-        Ok("unused".to_string())
-    }
-
-    fn artifact_file_name(path: &Path) -> Result<String> {
-        Ok(path.file_name().unwrap().to_string_lossy().to_string())
-    }
-
     #[test]
     fn normalizes_verbatim_output_and_diagnostics() {
-        let dir = tempfile::tempdir().unwrap();
         let chunk = chunk(ResultsMode::Verbatim);
         let figure = figure_for(&chunk);
         let items = normalize_engine_results(
             &chunk,
-            dir.path(),
             &figure,
             vec![
                 EngineResult::Source(vec!["x <- 1".to_string()]),
@@ -875,7 +842,6 @@ mod tests {
                 EngineResult::Warning("careful".to_string()),
                 EngineResult::Message("note".to_string()),
             ],
-            unused_artifact_path,
         )
         .unwrap();
         assert_eq!(items.len(), 4);
@@ -889,12 +855,10 @@ mod tests {
 
     #[test]
     fn source_segments_are_kept_in_order_and_blank_ones_dropped() {
-        let dir = tempfile::tempdir().unwrap();
         let chunk = chunk(ResultsMode::Render);
         let figure = figure_for(&chunk);
         let items = normalize_engine_results(
             &chunk,
-            dir.path(),
             &figure,
             vec![
                 EngineResult::Source(vec!["cat(1)".to_string()]),
@@ -903,7 +867,6 @@ mod tests {
                 EngineResult::Source(vec!["cat(2)".to_string()]),
                 EngineResult::Output("2".to_string()),
             ],
-            unused_artifact_path,
         )
         .unwrap();
         let sources: Vec<&str> = items
@@ -917,91 +880,70 @@ mod tests {
     }
 
     #[test]
-    fn typst_results_coerces_stdout_to_typst_mime() {
-        let dir = tempfile::tempdir().unwrap();
+    fn typst_results_preserve_stdout_for_later_display_changes() {
         let chunk = chunk(ResultsMode::Typst);
         let figure = figure_for(&chunk);
         let items = normalize_engine_results(
             &chunk,
-            dir.path(),
             &figure,
             vec![EngineResult::Output("#table()[x]".to_string())],
-            artifact_file_name,
         )
         .unwrap();
 
-        let data = items[0].data.as_ref().unwrap();
-        assert_eq!(data["text/x-typst"]["path"], "fig-demo.typ");
-        assert!(dir.path().join("fig-demo.typ").exists());
+        assert_eq!(items[0].item_type, ResultItemType::Stream);
+        assert_eq!(items[0].text.as_deref(), Some("#table()[x]"));
     }
 
     #[test]
-    fn typst_results_number_multiple_stdout_artifacts() {
-        let dir = tempfile::tempdir().unwrap();
-        let chunk = chunk(ResultsMode::Typst);
-        let figure = figure_for(&chunk);
+    fn table_keeps_non_image_representations_and_execution_metadata() {
+        let mut chunk = chunk(ResultsMode::Render);
+        chunk.label = "tbl-data".into();
+        let bundle = serde_json::json!({
+            "output_type":"execute_result","execution_count":17,"metadata":{"extra":"yes"},
+            "data":{"image/png":"AA==","application/pdf":"AA==","text/x-typst":"#table()","application/json":[1,2]}
+        });
         let items = normalize_engine_results(
             &chunk,
-            dir.path(),
-            &figure,
-            vec![
-                EngineResult::Output("#table()[first]".to_string()),
-                EngineResult::Output("#table()[second]".to_string()),
-            ],
-            artifact_file_name,
+            &figure_for(&chunk),
+            vec![EngineResult::Rich(bundle)],
         )
         .unwrap();
-
-        assert_eq!(
-            items[0].data.as_ref().unwrap()["text/x-typst"]["path"],
-            "fig-demo.typ"
-        );
-        assert_eq!(
-            items[1].data.as_ref().unwrap()["text/x-typst"]["path"],
-            "fig-demo-2.typ"
-        );
-        assert!(std::fs::read_to_string(dir.path().join("fig-demo.typ"))
-            .unwrap()
-            .contains("first"));
-        assert!(std::fs::read_to_string(dir.path().join("fig-demo-2.typ"))
-            .unwrap()
-            .contains("second"));
+        let item = &items[0];
+        assert_eq!(item.item_type, ResultItemType::Result);
+        assert_eq!(item.execution_count, Some(17));
+        assert_eq!(item.metadata["extra"], "yes");
+        let data = item.data.as_ref().unwrap();
+        assert_eq!(data.len(), 2);
+        assert_eq!(data["application/json"], serde_json::json!([1, 2]));
+        assert_eq!(data["text/x-typst"], "#table()");
     }
 
     #[test]
-    fn path_like_labels_stay_inside_the_figures_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut chunk = chunk(ResultsMode::Typst);
-        chunk.label = "../outside/%2F".to_string();
-        let figure = figure_for(&chunk);
-        let items = normalize_engine_results(
+    fn kernel_failure_prefers_sanitized_traceback_then_name_and_value() {
+        let chunk = chunk(ResultsMode::Render);
+        let bundle = serde_json::json!({
+            "output_type":"error","ename":"ValueError","evalue":"bad",
+            "traceback":["line 4","\u{1b}[31mValueError: bad\u{1b}[0m"]
+        });
+        let mut items = normalize_engine_results(
             &chunk,
-            dir.path(),
-            &figure,
-            vec![EngineResult::Output("#table()[safe]".to_string())],
-            artifact_file_name,
+            &figure_for(&chunk),
+            vec![EngineResult::Rich(bundle)],
         )
         .unwrap();
-
-        let filename = "..=2foutside=2f=252F.typ";
-        assert_eq!(
-            items[0].data.as_ref().unwrap()["text/x-typst"]["path"],
-            filename
-        );
-        assert!(dir.path().join(filename).is_file());
+        assert_eq!(failure_message(&items[0]), "line 4\nValueError: bad");
+        items[0].traceback = None;
+        assert_eq!(failure_message(&items[0]), "ValueError: bad");
     }
 
     #[test]
     fn stdout_is_stored_independent_of_results_mode() {
-        let dir = tempfile::tempdir().unwrap();
         let chunk = chunk(ResultsMode::Hide);
         let figure = figure_for(&chunk);
         let items = normalize_engine_results(
             &chunk,
-            dir.path(),
             &figure,
             vec![EngineResult::Output("visible to runtime".to_string())],
-            unused_artifact_path,
         )
         .unwrap();
         assert_eq!(items[0].item_type, ResultItemType::Stream);
@@ -1009,115 +951,23 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_plot_to_label_artifact() {
+    fn embeds_plots_in_output_order() {
         let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("fig-demo-1.svg");
-        std::fs::write(&source, "<svg></svg>").unwrap();
         let chunk = chunk(ResultsMode::Verbatim);
-        let figure = figure_for(&chunk);
-        let items = normalize_engine_results(
-            &chunk,
-            dir.path(),
-            &figure,
-            vec![EngineResult::Plot(source)],
-            artifact_file_name,
-        )
-        .unwrap();
-        let data = items[0].data.as_ref().unwrap();
-        assert_eq!(data["image/svg+xml"]["path"], "fig-demo.svg");
-        assert!(dir.path().join("fig-demo.svg").exists());
-    }
-
-    #[test]
-    fn normalizes_additional_plots_to_numbered_artifacts() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = dir.path().join("fig-demo-1.svg");
-        let second = dir.path().join("fig-demo-2.svg");
-        std::fs::write(&first, "<svg id=\"first\"></svg>").unwrap();
-        std::fs::write(&second, "<svg id=\"second\"></svg>").unwrap();
-        let chunk = chunk(ResultsMode::Verbatim);
-        let figure = figure_for(&chunk);
-        let items = normalize_engine_results(
-            &chunk,
-            dir.path(),
-            &figure,
-            vec![EngineResult::Plot(first), EngineResult::Plot(second)],
-            artifact_file_name,
-        )
-        .unwrap();
-
-        assert_eq!(items.len(), 2);
+        let plots = ["second.svg", "first.svg"].map(|name| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("<svg>{name}</svg>")).unwrap();
+            EngineResult::Plot(path)
+        });
+        let items = normalize_engine_results(&chunk, &figure_for(&chunk), plots.into()).unwrap();
         assert_eq!(
-            items[0].data.as_ref().unwrap()["image/svg+xml"]["path"],
-            "fig-demo.svg"
+            items[0].data.as_ref().unwrap()["image/svg+xml"],
+            "<svg>second.svg</svg>"
         );
         assert_eq!(
-            items[1].data.as_ref().unwrap()["image/svg+xml"]["path"],
-            "fig-demo-2.svg"
+            items[1].data.as_ref().unwrap()["image/svg+xml"],
+            "<svg>first.svg</svg>"
         );
-        assert!(dir.path().join("fig-demo.svg").exists());
-        assert!(dir.path().join("fig-demo-2.svg").exists());
-    }
-
-    #[test]
-    fn path_like_labels_produce_safe_plot_artifact_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("source.svg");
-        std::fs::write(&source, "<svg></svg>").unwrap();
-        let mut chunk = chunk(ResultsMode::Verbatim);
-        chunk.label = "../outside/%2F".to_string();
-        let figure = figure_for(&chunk);
-
-        let items = normalize_engine_results(
-            &chunk,
-            dir.path(),
-            &figure,
-            vec![EngineResult::Plot(source)],
-            artifact_file_name,
-        )
-        .unwrap();
-
-        let filename = "..=2foutside=2f=252F.svg";
-        assert_eq!(
-            items[0].data.as_ref().unwrap()["image/svg+xml"]["path"],
-            filename
-        );
-        assert!(dir.path().join(filename).is_file());
-    }
-
-    #[test]
-    fn normalizes_arbitrary_plot_names_by_result_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = dir.path().join("plot-alpha.svg");
-        let second = dir.path().join("plot-beta.svg");
-        std::fs::write(&first, "<svg id=\"first\"></svg>").unwrap();
-        std::fs::write(&second, "<svg id=\"second\"></svg>").unwrap();
-        let chunk = chunk(ResultsMode::Verbatim);
-        let figure = figure_for(&chunk);
-
-        let items = normalize_engine_results(
-            &chunk,
-            dir.path(),
-            &figure,
-            vec![EngineResult::Plot(first), EngineResult::Plot(second)],
-            artifact_file_name,
-        )
-        .unwrap();
-
-        assert_eq!(
-            items[0].data.as_ref().unwrap()["image/svg+xml"]["path"],
-            "fig-demo.svg"
-        );
-        assert_eq!(
-            items[1].data.as_ref().unwrap()["image/svg+xml"]["path"],
-            "fig-demo-2.svg"
-        );
-        assert!(std::fs::read_to_string(dir.path().join("fig-demo.svg"))
-            .unwrap()
-            .contains("first"));
-        assert!(std::fs::read_to_string(dir.path().join("fig-demo-2.svg"))
-            .unwrap()
-            .contains("second"));
     }
 
     #[test]
@@ -1128,15 +978,9 @@ mod tests {
         let chunk = chunk(ResultsMode::Verbatim);
         let figure = figure_for(&chunk);
 
-        let err = normalize_engine_results(
-            &chunk,
-            dir.path(),
-            &figure,
-            vec![EngineResult::Plot(source)],
-            unused_artifact_path,
-        )
-        .unwrap_err()
-        .to_string();
+        let err = normalize_engine_results(&chunk, &figure, vec![EngineResult::Plot(source)])
+            .unwrap_err()
+            .to_string();
 
         assert!(err.contains("plot artifact format"), "{err}");
         assert!(err.contains("fig-demo"), "{err}");
@@ -1150,51 +994,13 @@ mod tests {
         let chunk = chunk(ResultsMode::Verbatim);
         let figure = figure_for(&chunk);
 
-        let err = normalize_engine_results(
-            &chunk,
-            dir.path(),
-            &figure,
-            vec![EngineResult::Plot(source)],
-            unused_artifact_path,
-        )
-        .unwrap_err()
-        .to_string();
+        let err = normalize_engine_results(&chunk, &figure, vec![EngineResult::Plot(source)])
+            .unwrap_err()
+            .to_string();
 
         assert!(err.contains("plot artifact format"), "{err}");
         assert!(err.contains("expected .svg"), "{err}");
         assert!(err.contains("no extension"), "{err}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn accepts_canonically_equivalent_plot_source_and_target_paths() {
-        use std::os::unix::fs::symlink;
-
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("fig-demo.svg");
-        let source = dir.path().join("alias.svg");
-        std::fs::write(&target, "<svg id=\"kept\"></svg>").unwrap();
-        symlink(&target, &source).unwrap();
-        let chunk = chunk(ResultsMode::Verbatim);
-        let figure = figure_for(&chunk);
-
-        let items = normalize_engine_results(
-            &chunk,
-            &dir.path().join("."),
-            &figure,
-            vec![EngineResult::Plot(source)],
-            artifact_file_name,
-        )
-        .unwrap();
-
-        assert_eq!(
-            items[0].data.as_ref().unwrap()["image/svg+xml"]["path"],
-            "fig-demo.svg"
-        );
-        assert!(
-            std::fs::read_to_string(&target).unwrap().contains("kept"),
-            "source and target aliases should not be copied over themselves"
-        );
     }
 
     #[test]
@@ -1204,15 +1010,9 @@ mod tests {
         let chunk = chunk(ResultsMode::Verbatim);
         let figure = figure_for(&chunk);
 
-        let err = normalize_engine_results(
-            &chunk,
-            dir.path(),
-            &figure,
-            vec![EngineResult::Plot(missing)],
-            unused_artifact_path,
-        )
-        .unwrap_err()
-        .to_string();
+        let err = normalize_engine_results(&chunk, &figure, vec![EngineResult::Plot(missing)])
+            .unwrap_err()
+            .to_string();
 
         assert!(err.contains("plot artifact"), "{err}");
         assert!(err.contains("fig-demo"), "{err}");
@@ -1275,7 +1075,7 @@ mod tests {
         octave_chunk.engine = EngineName::Jupyter("octave".to_string());
         octave_chunk.label = "octave-test".to_string();
         octave_chunk.code = "disp(42)".to_string();
-        let result = pool.execute_chunk(&octave_chunk, dir.path(), unused_artifact_path);
+        let result = pool.execute_chunk(&octave_chunk, dir.path());
         let result = result.unwrap();
         assert_eq!(result.status, ChunkStatus::Unavailable);
         assert!(result.display_options.echo);
@@ -1304,7 +1104,7 @@ mod tests {
         python_chunk.code = "print(42)".to_string();
 
         crate::cli::set_strict(true);
-        let result = pool.execute_chunk(&python_chunk, dir.path(), unused_artifact_path);
+        let result = pool.execute_chunk(&python_chunk, dir.path());
         crate::cli::set_strict(false);
 
         let error = result.unwrap_err().to_string();
@@ -1358,9 +1158,7 @@ mod tests {
         python_chunk.label = "python-test".to_string();
         python_chunk.code = "print(42)".to_string();
 
-        let result = pool
-            .execute_chunk(&python_chunk, dir.path(), unused_artifact_path)
-            .unwrap();
+        let result = pool.execute_chunk(&python_chunk, dir.path()).unwrap();
 
         assert_eq!(result.status, ChunkStatus::Skipped);
         assert!(result.display_options.echo);
@@ -1388,7 +1186,7 @@ mod tests {
         python_chunk.code = "raise RuntimeError('boom')".to_string();
 
         let err = pool
-            .execute_chunk(&python_chunk, dir.path(), unused_artifact_path)
+            .execute_chunk(&python_chunk, dir.path())
             .unwrap_err()
             .to_string();
 
@@ -1418,7 +1216,7 @@ mod tests {
         writer.exec_options.store_set = vec!["answer".to_string()];
 
         let error = pool
-            .execute_chunk(&writer, dir.path(), unused_artifact_path)
+            .execute_chunk(&writer, dir.path())
             .unwrap_err()
             .to_string();
 
@@ -1441,9 +1239,7 @@ mod tests {
         chunk.label = "vars-chunk".to_string();
         chunk.code = code.to_string();
         chunk.exec_options.store_get = pool.store().keys().cloned().collect();
-        let result = pool
-            .execute_chunk(&chunk, dir, unused_artifact_path)
-            .unwrap();
+        let result = pool.execute_chunk(&chunk, dir).unwrap();
         result
             .items
             .iter()
@@ -1519,9 +1315,7 @@ mod tests {
         chunk.engine = EngineName::Python;
         chunk.label = "no-vars".to_string();
         chunk.code = "print(vars)".to_string();
-        let result = pool
-            .execute_chunk(&chunk, dir.path(), unused_artifact_path)
-            .unwrap();
+        let result = pool.execute_chunk(&chunk, dir.path()).unwrap();
         let out = result
             .items
             .iter()

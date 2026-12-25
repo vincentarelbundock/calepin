@@ -60,6 +60,15 @@ const R_BOOTSTRAP: &str = r#"
 # Signal to user code and packages that we are running inside calepin.
 options(calepin = TRUE)
 
+# A raw connection keeps the difference between cat("a") and cat("a\n").
+# capture.output() without a connection returns lines and discards that boundary.
+.calepin_capture <- function(expr, type = "output") {
+  con <- rawConnection(raw(), "w")
+  on.exit(close(con))
+  capture.output(force(expr), file = con, type = type)
+  rawToChar(rawConnectionValue(con))
+}
+
 # Every chunk expression is evaluated through this one function, so a condition
 # signalled at the top level of a chunk always records the same call. Matching
 # that fixed text is what lets .calepin_call_label() drop the harness frame
@@ -321,8 +330,8 @@ options(calepin = TRUE)
               prev_end <- last_line
 
               # Capture stdout and direct stderr during eval
-              .err_out <- capture.output(
-                .cat_out <- capture.output(
+              .err_out <- .calepin_capture(
+                .cat_out <- .calepin_capture(
                   .val <- .calepin_eval_expr(exprs[[i]])
                 ),
                 type = "message"
@@ -332,33 +341,33 @@ options(calepin = TRUE)
               has_output <- FALSE
 
               # Emit cat() output first
-              if (length(.cat_out) > 0) {
+              if (nzchar(.cat_out)) {
                 parts <- c(parts, paste0(sentinel, "_SOURCE:", paste(src_buf, collapse = "\n")))
                 src_buf <- character(0)
                 has_output <- TRUE
-                parts <- c(parts, paste0(sentinel, "_OUTPUT:", paste(.cat_out, collapse = "\n")))
+                parts <- c(parts, paste0(sentinel, "_OUTPUT:", .cat_out))
               }
 
-              if (length(.err_out) > 0) {
+              if (nzchar(.err_out)) {
                 if (!has_output) {
                   parts <- c(parts, paste0(sentinel, "_SOURCE:", paste(src_buf, collapse = "\n")))
                   src_buf <- character(0)
                   has_output <- TRUE
                 }
-                parts <- c(parts, paste0(sentinel, "_MESSAGE:", paste(.err_out, collapse = "\n")))
+                parts <- c(parts, paste0(sentinel, "_MESSAGE:", .err_out))
               }
 
               # Then emit visible return value
               if (.val$visible) {
-                r <- capture.output(print(.val$value))
+                r <- .calepin_capture(print(.val$value))
                 .calepin_note_plot_change()
-                if (length(r) > 0) {
+                if (nzchar(r)) {
                   if (!has_output) {
                     parts <- c(parts, paste0(sentinel, "_SOURCE:", paste(src_buf, collapse = "\n")))
                     src_buf <- character(0)
                     has_output <- TRUE
                   }
-                  parts <- c(parts, paste0(sentinel, "_OUTPUT:", paste(r, collapse = "\n")))
+                  parts <- c(parts, paste0(sentinel, "_OUTPUT:", r))
                 }
               }
 

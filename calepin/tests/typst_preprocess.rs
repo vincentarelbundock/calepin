@@ -16,37 +16,13 @@ fn has_command(command: &str) -> bool {
     testtools::command_available(command)
 }
 
-/// Reads `RESULT_SCHEMA_VERSION` out of the source that defines it. Writing the
-/// number here instead means every schema bump leaves this binary asserting
-/// against the old one, which is how it came to pin 2 after the bump to 3.
-fn calepin_results_schema_version() -> u64 {
-    const DECLARATION: &str = "pub const RESULT_SCHEMA_VERSION: u8 = ";
-    let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/typst/model.rs");
-    let source = std::fs::read_to_string(&model).expect("failed to read typst/model.rs");
-    let value = source
-        .split_once(DECLARATION)
-        .unwrap_or_else(|| panic!("{DECLARATION:?} not found in {}", model.display()))
-        .1;
-    value
-        .split(';')
-        .next()
-        .and_then(|digits| digits.trim().parse().ok())
-        .expect("RESULT_SCHEMA_VERSION is not a plain integer literal")
-}
-
-/// A chunk's items with its source segments dropped: engines that split their
-/// source report each segment next to the output it produced, and these
-/// assertions are about what the chunk produced.
-fn output_items(chunk: &serde_json::Value) -> Vec<&serde_json::Value> {
-    chunk["items"]
+fn cell<'a>(record: &'a serde_json::Value, label: &str) -> &'a serde_json::Value {
+    record["cells"]
         .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| item["type"] != "source")
-                .collect()
-        })
-        .unwrap_or_default()
+        .unwrap()
+        .iter()
+        .find(|cell| cell["metadata"]["calepin"]["label"] == label)
+        .unwrap()
 }
 
 fn has_pdftotext() -> bool {
@@ -583,7 +559,7 @@ fn notebook_root_and_execute_dir_are_independent() {
     );
     assert!(
         project
-            .join(".calepin/chapters/intro/results.json")
+            .join(".calepin/chapters/intro/results.ipynb")
             .is_file(),
         "artifacts should live under the project root"
     );
@@ -737,7 +713,7 @@ BEGIN UNKNOWN END
     assert!(rust.starts_with("// ---- chunk-"));
     assert_eq!(rust.matches("fn main() {}").count(), 1);
     assert_eq!(unknown, "BEGIN UNKNOWN END\n");
-    assert!(!dir.path().join(".calepin/paper/results.json").exists());
+    assert!(!dir.path().join(".calepin/paper/results.ipynb").exists());
 }
 
 #[test]
@@ -856,9 +832,7 @@ fn compile_config_asset_dir_writes_no_dot_calepin_directory() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(dir.path().join("_calepin/calepin.typ").exists());
-    assert!(dir.path().join("_calepin/active.typ").exists());
     assert!(dir.path().join("_calepin/tmp/calepin.typ").exists());
-    assert!(dir.path().join("_calepin/tmp/runtime-config.typ").exists());
     assert!(!dir.path().join(".calepin").exists());
 
     // Entry files are staged beside the document while it renders and removed
@@ -919,18 +893,13 @@ print(x + 1)
     );
     assert!(dir.path().join(".calepin/calepin.typ").exists());
     assert!(dir.path().join(".calepin/paper/calepin.typ").exists());
-    assert!(dir
-        .path()
-        .join(".calepin/paper/runtime-config.typ")
-        .exists());
 
-    // The entry file calepin generated must be independently valid Typst
-    // that resolves its own imports, not just something that happened to
-    // work as part of the compile above.
+    // The library files calepin generated must be valid on their own, not
+    // just as part of the compile above.
     let active_compile = Command::new("typst")
         .args([
             "compile",
-            ".calepin/active.typ",
+            ".calepin/paper/calepin.typ",
             "active-preview.pdf",
             "--root",
             ".",
@@ -940,21 +909,26 @@ print(x + 1)
         .expect("failed to compile the generated entry file with Typst");
     assert!(
         active_compile.status.success(),
-        "generated .calepin/active.typ failed to compile standalone:\n{}",
+        "generated .calepin/paper/calepin.typ failed to compile standalone:\n{}",
         String::from_utf8_lossy(&active_compile.stderr)
     );
 
-    let results_path = dir.path().join(".calepin/paper/results.json");
+    let results_path = dir.path().join(".calepin/paper/results.ipynb");
     let results: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(results_path).unwrap()).unwrap();
-    assert_eq!(results["schema"], calepin_results_schema_version());
-    assert_eq!(results["chunks"]["chunk-1"]["engine"], "python");
-    assert!(results["chunks"]["chunk-1"].get("cached").is_none());
+    assert_eq!(results["metadata"]["calepin"]["schema"], 1);
     assert_eq!(
-        output_items(&results["chunks"]["chunk-1"])[0]["type"],
+        cell(&results, "chunk-1")["metadata"]["calepin"]["engine"],
+        "python"
+    );
+    assert!(cell(&results, "chunk-1")["metadata"]["calepin"]
+        .get("cached")
+        .is_none());
+    assert_eq!(
+        cell(&results, "chunk-1")["outputs"][0]["output_type"],
         "stream"
     );
-    assert_eq!(output_items(&results["chunks"]["chunk-1"])[0]["text"], "42");
+    assert_eq!(cell(&results, "chunk-1")["outputs"][0]["text"], "42\n");
 
     let preview = Command::new("typst")
         .args(["compile", "paper.typ", "preview.pdf", "--root", "."])
@@ -1032,11 +1006,11 @@ Setup defaults integration test.
     );
 
     let results: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.json")).unwrap(),
+        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.ipynb")).unwrap(),
     )
     .unwrap();
-    let inherited = &results["chunks"]["inherits"];
-    assert_eq!(inherited["source"], "print(\"INHERITED\")");
+    let inherited = &cell(&results, "inherits")["metadata"]["calepin"];
+    assert_eq!(cell(&results, "inherits")["source"], "print(\"INHERITED\")");
     assert_ne!(inherited["options"]["fig-height"], serde_json::Value::Null);
     assert_eq!(
         inherited["options"]["fig-link"],
@@ -1053,7 +1027,7 @@ Setup defaults integration test.
     assert_eq!(inherited["options"]["fig-layout-rows"], 1);
     assert_eq!(inherited["options"]["kind"], "figure");
 
-    let cleared = &results["chunks"]["clears"]["options"];
+    let cleared = &cell(&results, "clears")["metadata"]["calepin"]["options"];
     assert_eq!(cleared["fig-link"], serde_json::Value::Null);
     assert_eq!(cleared["fig-caption"], serde_json::Value::Null);
     assert_eq!(cleared["fig-alt-text"], serde_json::Value::Null);
@@ -1061,13 +1035,13 @@ Setup defaults integration test.
     assert_eq!(cleared["fig-layout-columns"], 2);
     assert_eq!(cleared["fig-layout-rows"], 1);
 
-    let versioned = &results["chunks"]["versioned"];
+    let versioned = &cell(&results, "versioned")["metadata"]["calepin"];
     assert_eq!(versioned["engine"], "julia-1.2");
-    assert_eq!(versioned["source"], ".2\nx = 41");
+    assert_eq!(cell(&results, "versioned")["source"], ".2\nx = 41");
 
-    let bare_versioned = &results["chunks"]["bare-versioned"];
+    let bare_versioned = &cell(&results, "bare-versioned")["metadata"]["calepin"];
     assert_eq!(bare_versioned["engine"], "julia-1.2");
-    assert_eq!(bare_versioned["source"], ".2\nx = 42");
+    assert_eq!(cell(&results, "bare-versioned")["source"], ".2\nx = 42");
 }
 
 #[test]
@@ -1181,14 +1155,14 @@ print("cached")
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let results_path = dir.path().join(".calepin/paper/results.json");
+    let results_path = dir.path().join(".calepin/paper/results.ipynb");
     let results: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(results_path).unwrap()).unwrap();
-    assert_eq!(results["chunks"]["chunk-1"]["options"]["fig-width"], "10%");
     assert_eq!(
-        output_items(&results["chunks"]["chunk-1"])[0]["text"],
-        "cached"
+        cell(&results, "chunk-1")["metadata"]["calepin"]["options"]["fig-width"],
+        "10%"
     );
+    assert_eq!(cell(&results, "chunk-1")["outputs"][0]["text"], "cached\n");
     assert_eq!(
         std::fs::read_to_string(dir.path().join("cache-runs.txt")).unwrap(),
         "1"
@@ -1233,9 +1207,9 @@ print("computed", 6 * 7)
     // or zero-filled beside an otherwise valid cache. These are the ones read
     // back before Calepin has a chance to rewrite them.
     for artifact in [
-        "paper/results.json",
-        "paper/runtime-config.typ",
-        "active.typ",
+        "paper/results.ipynb",
+        "paper/calepin.typ",
+        "runtime/active.typ",
     ] {
         for damaged in [&b""[..], &[0u8; 64][..]] {
             std::fs::write(dir.path().join(".calepin").join(artifact), damaged).unwrap();
@@ -1565,16 +1539,15 @@ plt.plot([1, 2, 3], [1, 4, 9])
     );
 
     assert!(dir.path().join("paper.pdf").exists());
-    assert!(dir
-        .path()
-        .join(".calepin/paper/figures/fig-line.png")
-        .exists());
-    let results_path = dir.path().join(".calepin/paper/results.json");
+    assert!(!dir.path().join(".calepin/paper/figures").exists());
+    let results_path = dir.path().join(".calepin/paper/results.ipynb");
     let results: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(results_path).unwrap()).unwrap();
-    assert_eq!(
-        output_items(&results["chunks"]["fig-line"])[0]["data"]["image/png"]["path"],
-        "/.calepin/paper/figures/fig-line.png"
+    assert!(
+        cell(&results, "fig-line")["outputs"][0]["data"]["image/png"]
+            .as_str()
+            .unwrap()
+            .starts_with("iVBOR")
     );
 
     if has_pdftotext() {
@@ -1633,16 +1606,15 @@ fig
         String::from_utf8_lossy(&output.stderr)
     );
 
-    assert!(dir
-        .path()
-        .join(".calepin/paper/figures/fig-returned.svg")
-        .exists());
-    let results_path = dir.path().join(".calepin/paper/results.json");
+    assert!(!dir.path().join(".calepin/paper/figures").exists());
+    let results_path = dir.path().join(".calepin/paper/results.ipynb");
     let results: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(results_path).unwrap()).unwrap();
-    assert_eq!(
-        output_items(&results["chunks"]["fig-returned"])[0]["data"]["image/svg+xml"]["path"],
-        "/.calepin/paper/figures/fig-returned.svg"
+    assert!(
+        cell(&results, "fig-returned")["outputs"][0]["data"]["image/svg+xml"]
+            .as_str()
+            .unwrap()
+            .contains("<svg")
     );
     let html = std::fs::read_to_string(dir.path().join("paper.html")).unwrap();
     assert!(
@@ -1694,15 +1666,15 @@ plt.plot([1, 2, 3], [1, 4, 9])
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let results_path = dir.path().join(".calepin/paper/results.json");
+    let results_path = dir.path().join(".calepin/paper/results.ipynb");
     let results: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(results_path).unwrap()).unwrap();
     assert_eq!(
-        results["chunks"]["fig-cross"]["crossref-labels"][0]["name"],
+        cell(&results, "fig-cross")["metadata"]["calepin"]["crossref-labels"][0]["name"],
         "fig-cross"
     );
     assert_eq!(
-        results["chunks"]["fig-cross"]["crossref-labels"][0]["kind"],
+        cell(&results, "fig-cross")["metadata"]["calepin"]["crossref-labels"][0]["kind"],
         "fig"
     );
 
@@ -1753,15 +1725,15 @@ plt.plot([1, 2, 3], [1, 4, 9])
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let results_path = dir.path().join(".calepin/paper/results.json");
+    let results_path = dir.path().join(".calepin/paper/results.ipynb");
     let results: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(results_path).unwrap()).unwrap();
     assert_eq!(
-        results["chunks"]["fig-trailing"]["crossref-labels"][0]["name"],
+        cell(&results, "fig-trailing")["metadata"]["calepin"]["crossref-labels"][0]["name"],
         "fig-trailing"
     );
     assert_eq!(
-        results["chunks"]["fig-trailing"]["crossref-labels"][0]["kind"],
+        cell(&results, "fig-trailing")["metadata"]["calepin"]["crossref-labels"][0]["kind"],
         "fig"
     );
 
@@ -2037,12 +2009,16 @@ cat(x + 1)
         String::from_utf8_lossy(&second.stderr)
     );
 
-    let results_path = dir.path().join(".calepin/paper/results.json");
+    let results_path = dir.path().join(".calepin/paper/results.ipynb");
     let results: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(results_path).unwrap()).unwrap();
-    assert!(results["chunks"]["chunk-1"].get("cached").is_none());
-    assert!(results["chunks"]["chunk-2"].get("cached").is_none());
-    assert_eq!(output_items(&results["chunks"]["chunk-2"])[0]["text"], "43");
+    assert!(cell(&results, "chunk-1")["metadata"]["calepin"]
+        .get("cached")
+        .is_none());
+    assert!(cell(&results, "chunk-2")["metadata"]["calepin"]
+        .get("cached")
+        .is_none());
+    assert_eq!(cell(&results, "chunk-2")["outputs"][0]["text"], "43");
 }
 
 #[test]
@@ -2076,10 +2052,12 @@ print(42)
         );
     }
 
-    let results_path = dir.path().join(".calepin/paper/results.json");
+    let results_path = dir.path().join(".calepin/paper/results.ipynb");
     let results: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(results_path).unwrap()).unwrap();
-    assert!(results["chunks"]["chunk-1"].get("cached").is_none());
+    assert!(cell(&results, "chunk-1")["metadata"]["calepin"]
+        .get("cached")
+        .is_none());
 }
 
 #[test]
@@ -2115,14 +2093,11 @@ print(region, min_count)
     );
 
     let results: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.json")).unwrap(),
+        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.ipynb")).unwrap(),
     )
     .unwrap();
-    assert_eq!(
-        output_items(&results["chunks"]["chunk-1"])[0]["text"],
-        "NY 25"
-    );
-    assert_eq!(results["store"]["region"], "NY");
+    assert_eq!(cell(&results, "chunk-1")["outputs"][0]["text"], "NY 25\n");
+    assert_eq!(results["metadata"]["calepin"]["store"]["region"], "NY");
     assert!(!dir.path().join(".calepin/paper/vars.json").exists());
 }
 
@@ -2157,10 +2132,13 @@ fn typst_store_set_is_bound_without_rewriting_string_literals() {
     );
 
     let results: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.json")).unwrap(),
+        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.ipynb")).unwrap(),
     )
     .unwrap();
-    assert_eq!(results["store"], serde_json::json!({"region": "NY"}));
+    assert_eq!(
+        results["metadata"]["calepin"]["store"],
+        serde_json::json!({"region": "NY"})
+    );
 }
 
 #[test]
@@ -2202,10 +2180,10 @@ print(region)
     );
 
     let results: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.json")).unwrap(),
+        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.ipynb")).unwrap(),
     )
     .unwrap();
-    assert_eq!(output_items(&results["chunks"]["chunk-1"])[0]["text"], "CA");
+    assert_eq!(cell(&results, "chunk-1")["outputs"][0]["text"], "CA\n");
 }
 
 #[test]
@@ -2258,22 +2236,28 @@ labels = ["A", "B"]
     );
 
     let results: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.json")).unwrap(),
+        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.ipynb")).unwrap(),
     )
     .unwrap();
     let manifest: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(dir.path().join(".calepin/paper/expansion.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(results["store"]["labels"], serde_json::json!(["A", "B"]));
-    assert_eq!(results["chunks"].as_object().unwrap().len(), 3);
-    assert_eq!(output_items(&results["chunks"]["chunk-2"])[0]["text"], "A");
-    assert_eq!(output_items(&results["chunks"]["chunk-3"])[0]["text"], "B");
+    assert_eq!(
+        results["metadata"]["calepin"]["store"]["labels"],
+        serde_json::json!(["A", "B"])
+    );
+    assert_eq!(results["cells"].as_array().unwrap().len(), 3);
+    assert_eq!(cell(&results, "chunk-2")["outputs"][0]["text"], "A\n");
+    assert_eq!(cell(&results, "chunk-3")["outputs"][0]["text"], "B\n");
     assert_eq!(
         std::fs::read_to_string(dir.path().join("writer-runs.txt")).unwrap(),
         "1"
     );
-    assert_eq!(results["generation"], manifest["generation"]);
+    assert_eq!(
+        results["metadata"]["calepin"]["generation"],
+        manifest["generation"]
+    );
 }
 
 #[test]
@@ -2341,13 +2325,13 @@ enable_followup = True
     );
 
     let results: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.json")).unwrap(),
+        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.ipynb")).unwrap(),
     )
     .unwrap();
-    assert_eq!(results["chunks"].as_object().unwrap().len(), 2);
+    assert_eq!(results["cells"].as_array().unwrap().len(), 2);
     assert_eq!(
-        output_items(&results["chunks"]["chunk-2"])[0]["text"],
-        "THEME_STORE_OK"
+        cell(&results, "chunk-2")["outputs"][0]["text"],
+        "THEME_STORE_OK\n"
     );
 }
 
@@ -2383,12 +2367,16 @@ answer <- 2.0
     );
 
     let results: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.json")).unwrap(),
+        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.ipynb")).unwrap(),
     )
     .unwrap();
     assert!(
-        results["store"]["answer"].as_f64().is_some()
-            && results["store"]["answer"].as_i64().is_none()
+        results["metadata"]["calepin"]["store"]["answer"]
+            .as_f64()
+            .is_some()
+            && results["metadata"]["calepin"]["store"]["answer"]
+                .as_i64()
+                .is_none()
     );
 }
 
@@ -2432,10 +2420,10 @@ print("LEAKED:", sorted(k for k in globals() if "calepin" in k.lower()))
     );
 
     let results: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.json")).unwrap(),
+        &std::fs::read_to_string(dir.path().join(".calepin/paper/results.ipynb")).unwrap(),
     )
     .unwrap();
-    assert_eq!(results["store"]["answer"], 42);
+    assert_eq!(results["metadata"]["calepin"]["store"]["answer"], 42);
     let reported = results.to_string();
     assert!(reported.contains("LEAKED: []"), "{reported}");
 }
@@ -2695,8 +2683,8 @@ print("CHUNK_RAN")
     );
 
     // Both documents ran the chunk: the printed marker reaches the page.
-    let results = std::fs::read_to_string(bare_dir.path().join(".calepin/paper/results.json"))
-        .expect("results.json should exist for a `typst` themed document");
+    let results = std::fs::read_to_string(bare_dir.path().join(".calepin/paper/results.ipynb"))
+        .expect("results.ipynb should exist for a `typst` themed document");
     assert!(
         results.contains("CHUNK_RAN"),
         "fenced chunks must still execute under theme = \"typst\": {results}"
@@ -2745,17 +2733,86 @@ fn document_body_target_helper_compiles_under_notebook_theme() {
     assert!(html.contains("HTML_TARGET_MARKER"), "{html}");
 }
 
+/// Fences reach the library in two ways: the ones at the top level are replaced
+/// in the source, the others are found while Typst runs.
+#[test]
+fn fences_run_wherever_they_are_written() {
+    if !has_command("typst") || !has_command("python3") || !has_pdftotext() {
+        return;
+    }
+
+    let run = |theme: &str, setup: &str| {
+        let dir = typst_accessible_tempdir();
+        std::fs::write(
+            dir.path().join("paper.toml"),
+            format!("theme = \"{theme}\"\n"),
+        )
+        .unwrap();
+        let paper = r#"
+```python
+print("ran", "top")
+```
+- An item
+  ```python
+  print("ran", "list")
+  ```
+#block[Text ```python
+print("ran", "block")
+```]
+```typ
+#print("never")
+```
+#include "chapter.typ"
+"#;
+        std::fs::write(dir.path().join("paper.typ"), format!("{setup}{paper}")).unwrap();
+        std::fs::write(
+            dir.path().join("chapter.typ"),
+            "```python\nprint(\"ran\", \"chapter\")\n``` <named>\n",
+        )
+        .unwrap();
+        let output = Command::new(calepin_bin())
+            .args(["compile", "paper.typ", "--config", "paper.toml", "--quiet"])
+            .current_dir(dir.path())
+            .output()
+            .expect("failed to run calepin compile");
+        assert!(
+            output.status.success(),
+            "compile failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = Command::new("pdftotext")
+            .args(["paper.pdf", "-"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let record = std::fs::read(dir.path().join(".calepin/paper/results.ipynb")).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+        (
+            String::from_utf8_lossy(&text.stdout).into_owned(),
+            record["cells"].as_array().unwrap().len(),
+            record,
+        )
+    };
+
+    for theme in ["calepin", "typst"] {
+        let (text, cells, record) = run(theme, "");
+        assert_eq!(cells, 4, "{theme}");
+        for place in ["top", "list", "block", "chapter"] {
+            assert!(text.contains(&format!("ran {place}")), "{theme}: {text}");
+        }
+        cell(&record, "named");
+    }
+    let (text, cells, _) = run("calepin", "#calepin.setup(fenced-chunks: \"r\")\n");
+    assert_eq!(cells, 0);
+    assert!(!text.contains("ran top"), "{text}");
+}
+
 #[test]
 fn typst_theme_themes_generic_raw_blocks_with_a_recognized_lang() {
     if !has_command("typst") {
         return;
     }
 
-    // `_raw-chunk-langs` used to be referenced by the generic raw show rule
-    // (`html_raw_show_rule` in `preprocess/staging.rs`) without anything
-    // defining it, so the first raw block that reached that branch with a
-    // `lang` set failed with "unknown variable". The wrapper now binds it
-    // locally to the langs this document actually recognizes.
     // The body has to be runnable Python, not just any text: `fenced-chunks`
     // defaults to true, so a raw block with a recognized lang is a chunk
     // whatever built it, and this one executes wherever python3 exists. It
@@ -3780,4 +3837,68 @@ fn collect_entry_files_recursively(dir: &Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+#[test]
+fn included_chunk_images_in_execution_directory_invalidate_export_and_compile() {
+    if !has_command("typst") || !has_command("python3") {
+        return;
+    }
+    let dir = typst_accessible_tempdir();
+    let root = dir.path();
+    std::fs::create_dir(root.join("data")).unwrap();
+    std::fs::write(
+        root.join("paper.typ"),
+        r#"#import "/.calepin/calepin.typ" as calepin
+#show: calepin.document
+#include "part.typ"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("part.typ"),
+        r#"```python
+from pathlib import Path
+print(Path('a.svg').stat().st_size + Path("b.svg").stat().st_size)
+```
+"#,
+    )
+    .unwrap();
+    let svg = r#"<svg width="10" height="10"/>"#;
+    for name in ["a.svg", "b.svg"] {
+        std::fs::write(root.join("data").join(name), svg).unwrap();
+    }
+    let run = |command: &str| {
+        Command::new(calepin_bin())
+            .args([command, "paper.typ", "--execute-dir", "data"])
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+    for (index, name) in ["a.svg", "b.svg"].into_iter().enumerate() {
+        let compiled = run("compile");
+        assert!(
+            compiled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        std::fs::write(root.join("data").join(name), format!("{svg} ")).unwrap();
+        let stale = run("export");
+        assert!(!stale.status.success());
+        assert!(String::from_utf8_lossy(&stale.stderr).contains("stale"));
+        let compiled = run("compile");
+        assert!(
+            compiled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        let record: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.join(".calepin/paper/results.ipynb")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            record["cells"][0]["outputs"][0]["text"],
+            format!("{}\n", 2 * svg.len() + index + 1)
+        );
+    }
 }

@@ -7,6 +7,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use crate::html::SiteNavEntry;
 use crate::typst::io::write_if_changed;
 use crate::typst::paths::is_generated_entry_file;
+use crate::typst::results::thumbnail_name;
 use crate::utils::html::escape as html_escape;
 use crate::utils::static_files::{collect_files_by, path_has_common_skip_dir};
 use crate::utils::url::output_href_with_extension;
@@ -1140,7 +1141,7 @@ fn page_display_label(path: &Path, page_meta: &PageMetaMap) -> String {
 pub(super) fn build_pages_index(
     src_dir: &Path,
     typ_files: &[PathBuf],
-    _sections: &[NavSectionPlan],
+    asset_dir: &Path,
     page_meta: &PageMetaMap,
     page_info: &PageInfoMap,
 ) -> serde_json::Value {
@@ -1166,11 +1167,20 @@ pub(super) fn build_pages_index(
                 "translations": page_translations_json(path, page_info),
                 "pdf": page_info.get(path).and_then(|info| info.pdf_href.clone()),
                 "excerpt": excerpt,
+                "thumbnail": page_thumbnail(src_dir, asset_dir, path),
                 "meta": raw,
             })
         })
         .collect::<Vec<_>>();
     serde_json::Value::Array(entries)
+}
+
+/// Root-relative path of the page's first figure, saved for listings.
+fn page_thumbnail(src_dir: &Path, asset_dir: &Path, page: &Path) -> Option<String> {
+    let stem = page.strip_prefix(src_dir).ok()?.with_extension("");
+    let artifacts = asset_dir.join(stem);
+    let name = thumbnail_name(&src_dir.join(&artifacts))?;
+    Some(format!("/{}/{name}", slash_path(&artifacts)))
 }
 
 /// An authored `summary` (or `description`) always wins over the excerpt

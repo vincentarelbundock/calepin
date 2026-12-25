@@ -49,6 +49,8 @@ it. The response ends with a line that is exactly `{sentinel}_DONE`
 (`subprocess.rs` requires an exact match too, so a decoy such as
 `..._DONE_DECOY` does not stop the read early).
 
+The newline immediately before a separator or the final done marker belongs to the frame. Preserve any preceding newlines and spaces in the payload so notebook consumers can concatenate consecutive stream records.
+
 Each part is one of:
 
 - `_SOURCE:` (one or more source lines, joined with `\n`, echoed for display)
@@ -60,7 +62,15 @@ Each part is one of:
 - `_UNAVAILABLE:` (the requested engine/kernel could not be started at all,
   e.g. an uninstalled Jupyter kernel; the chunk is marked `Unavailable`, not
   `Error`)
-- `_PLOT:` (a path to a figure file the engine already wrote to disk)
+- `_PLOT:` (a temporary figure path from a native engine)
+- `_RICH:` (a Jupyter MIME bundle with metadata and execution count, or a structured kernel error)
+
+Requests and replies are UTF-8 on every platform.
+
+The Jupyter bridge can also answer with `_LOST:` and a reason, and no parts. The
+results of the chunk are then unknown: the kernel stopped, did not start or did
+not answer in time, or the chunk changed a display of an earlier chunk, whose
+outputs are already final. The build stops, even if the chunk allows errors.
 
 ## Ordering within a chunk
 
@@ -92,7 +102,10 @@ success only: that drops the one line that explains the error.
 There is exactly one timeout, owned by `SubprocessSession`
 (`subprocess.rs`): unbounded by default, or whatever duration the `--timeout`
 CLI flag set. No engine may invent its own fallback (a Jupyter-specific hard
-30s ceiling is a bug, not a feature). On timeout the subprocess is asked to
+30s ceiling is a bug, not a feature). A session that waits on something else
+must notice when that can no longer answer: the Jupyter bridge reports an
+error when a kernel stops during a chunk, or replies without its last
+messages arriving. On timeout the subprocess is asked to
 exit gracefully first (SIGTERM on unix, so a bridge process can shut down
 anything it manages, e.g. Jupyter kernels), then killed outright if it does
 not exit within a short grace period. Either way the session is marked dead
@@ -133,11 +146,8 @@ state of the next chunk that does have a figure path:
 
 A chunk may produce more than one figure. The first keeps the base path Rust
 computed (`<label>-1.<ext>`); later ones get `-N` substituted for the
-trailing `-1`. Defined once per language runtime, not re-derived per call
-site: `PY_PLOT_INDEX_HELPER` in `mod.rs` is spliced into both the Python
-engine bootstrap and the Jupyter bridge bootstrap (both are Python, so one
-definition serves both); R keeps its own R-language implementation
-(`.calepin_plot_path` in `r.rs`) since it cannot share Python source.
+trailing `-1`. Native Python and R use temporary files. The Jupyter bridge
+transmits rich outputs directly, without writing files.
 
 ## META encoding
 

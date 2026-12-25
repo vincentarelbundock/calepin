@@ -10,7 +10,8 @@ pub fn env_lock() -> MutexGuard<'static, ()> {
     ENV_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
-        .expect("env lock poisoned")
+        // One failed test must not fail the others.
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub fn command_available(command: &str) -> bool {
