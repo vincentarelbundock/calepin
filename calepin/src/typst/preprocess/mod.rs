@@ -19,7 +19,7 @@ use crate::typst::io::{ensure_parent, write_if_changed};
 use crate::typst::model::{ChunkResultDocument, ChunkSpec, ChunkStatus, EngineName, LayoutPaths};
 use crate::typst::paths::{
     artifact_reference, project_relative_path, resolve_layout, resolve_layout_in_dir, slash_path,
-    CALEPIN_DIR,
+    CALEPIN_DIR, RENDER_ENTRY,
 };
 use crate::typst::query::{parse_chunks_with_warnings, parse_setup_config};
 use crate::typst::results::{
@@ -29,7 +29,6 @@ use crate::typst::runtime::{
     write_notebook_binding, write_runtime_with_syntax_theme, write_runtime_with_syntax_theme_in_dir,
 };
 use crate::typst::session::{sweep_abandoned_entries, BuildLock, PrivateEntries};
-use crate::typst::source_rewrite::write_staged_source;
 use crate::typst::sync::write_page_sync;
 use crate::typst::version::assert_supported_typst;
 use crate::utils::progress::Progress;
@@ -40,7 +39,7 @@ const EXPANSION_MANIFEST_SCHEMA: u8 = 3;
 
 use fingerprint::{preprocess_fingerprint, ExecutionFingerprintInputs};
 use image_meta::{drop_outputs, execution_images, write_image_meta, ImageMetaDocument};
-use staging::{notebook_template_context, write_query_wrapper, write_render_wrapper};
+use staging::EntryWriter;
 
 pub(crate) use image_meta::image_meta_relative_path;
 
@@ -113,8 +112,7 @@ pub struct PreprocessPlan {
     store_input: String,
     setup_config: crate::typst::query::SetupConfig,
     initializers: serde_json::Map<String, serde_json::Value>,
-    staged_input: PathBuf,
-    runtime_import: String,
+    entry: EntryWriter,
     page_meta: Option<Value>,
     image_meta: ImageMetaDocument,
     output: Option<PathBuf>,
@@ -280,7 +278,7 @@ fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPl
     if options.entries.is_none() {
         crate::typst::paths::sweep_stale_entry_files(&layout);
     }
-    let staged_input = write_staged_source(&layout, &runtime_import)?;
+    let entry = EntryWriter::new(&layout, runtime_import)?;
     let image_meta = if export {
         image_meta::current_image_meta(&layout)?
     } else {
@@ -302,13 +300,7 @@ fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPl
         .or_else(|| config_theme.clone())
         .unwrap_or_else(|| options.fallback_theme.clone());
     let external_store = resolve_store(&config.store, &serde_json::Map::new())?;
-    let mut query_input = write_store_aware_query_wrapper(
-        &layout,
-        &runtime_import,
-        &staged_input,
-        &pre_query_theme,
-        &external_store,
-    )?;
+    let mut query_input = entry.write_query(&layout, &pre_query_theme, &external_store)?;
     let results_input = artifact_reference(&layout.root, &layout.results_path)?;
     let query_store_path = match &options.entries {
         Some(entries) => entries.query_store(),
@@ -328,13 +320,7 @@ fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPl
     let store = merge_initial_store(external_store, &initializers, &options.config_overrides)?;
     write_if_changed(&query_store_path, serde_json::to_vec(&store)?)?;
     if !initializers.is_empty() {
-        query_input = write_store_aware_query_wrapper(
-            &layout,
-            &runtime_import,
-            &staged_input,
-            &pre_query_theme,
-            &store,
-        )?;
+        query_input = entry.write_query(&layout, &pre_query_theme, &store)?;
         metadata = preprocess_metadata(
             &config.executables.typst,
             &layout,
@@ -380,7 +366,7 @@ fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPl
         .unwrap_or_else(|| options.fallback_theme.clone());
     // Query passes use a separate wrapper. Keep the active render wrapper
     // untouched until results and the completed store are ready to publish.
-    layout.render_input = layout.entry_relative_path("wrapper.typ");
+    layout.render_input = layout.entry_relative_path(RENDER_ENTRY);
 
     let cwd = resolve_execute_dir(
         options.execute_dir.as_deref(),
@@ -423,8 +409,7 @@ fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPl
         store_input,
         setup_config,
         initializers,
-        staged_input,
-        runtime_import,
+        entry,
         page_meta: metadata.page_meta,
         image_meta,
         output: options.output,
@@ -432,27 +417,6 @@ fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPl
         _entries: options.entries,
         lock,
     })
-}
-
-fn write_store_aware_query_wrapper(
-    layout: &LayoutPaths,
-    runtime_import: &str,
-    staged_input: &Path,
-    theme: &crate::theme::ThemeSelection,
-    store: &Value,
-) -> Result<PathBuf> {
-    let context = notebook_template_context(layout, staged_input, None, store.clone())?;
-    let query_theme = crate::theme::notebook_source(theme, &context)?;
-    write_query_wrapper(
-        layout,
-        runtime_import,
-        if query_theme.is_some() {
-            None
-        } else {
-            Some(staged_input)
-        },
-        query_theme.as_ref(),
-    )
 }
 
 fn completed_generation(
@@ -524,13 +488,9 @@ fn read_expansion_manifest(layout: &LayoutPaths) -> Option<ExpansionManifest> {
 
 fn restore_initial_query_state(plan: &mut PreprocessPlan) -> Result<()> {
     write_if_changed(&plan.query_store_path, serde_json::to_vec(&plan.store)?)?;
-    plan.query_input = write_store_aware_query_wrapper(
-        &plan.layout,
-        &plan.runtime_import,
-        &plan.staged_input,
-        &plan.query_theme,
-        &plan.store,
-    )?;
+    plan.query_input = plan
+        .entry
+        .write_query(&plan.layout, &plan.query_theme, &plan.store)?;
     Ok(())
 }
 
@@ -585,10 +545,8 @@ fn validated_snapshot(
             &plan.query_store_path,
             serde_json::to_vec(&manifest.completed_store)?,
         )?;
-        plan.query_input = write_store_aware_query_wrapper(
+        plan.query_input = plan.entry.write_query(
             &plan.layout,
-            &plan.runtime_import,
-            &plan.staged_input,
             &plan.query_theme,
             &Value::Object(manifest.completed_store.clone()),
         )?;
@@ -696,32 +654,12 @@ fn writer_provenance(chunks: &[ChunkSpec]) -> BTreeMap<String, String> {
 }
 
 fn write_final_render_wrapper(plan: &mut PreprocessPlan, generation: &str) -> Result<()> {
-    let context = notebook_template_context(
+    plan.layout.render_input = plan.entry.write_render(
         &plan.layout,
-        &plan.staged_input,
-        plan.page_meta.clone(),
-        plan.store.clone(),
-    )?;
-    let theme = crate::theme::notebook_source(&plan.theme, &context)?;
-    let kernels = plan
-        .chunks
-        .iter()
-        .filter_map(|chunk| match &chunk.engine {
-            EngineName::Jupyter(kernel) => Some(kernel.as_str()),
-            _ => None,
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    plan.layout.render_input = write_render_wrapper(
-        &plan.layout,
-        &plan.runtime_import,
-        if theme.is_some() {
-            None
-        } else {
-            Some(&plan.staged_input)
-        },
-        &kernels.into_iter().collect::<Vec<_>>(),
-        theme.as_ref(),
-        Some(generation),
+        &plan.theme,
+        plan.page_meta.as_ref().unwrap_or(&Value::Null),
+        &plan.store,
+        generation,
     )?;
     Ok(())
 }
@@ -946,10 +884,8 @@ pub fn execute_preprocess_plan_with_chunk_progress(
                 &plan.query_store_path,
                 serde_json::to_vec(&Value::Object(pool.store().clone()))?,
             )?;
-            plan.query_input = write_store_aware_query_wrapper(
+            plan.query_input = plan.entry.write_query(
                 &plan.layout,
-                &plan.runtime_import,
-                &plan.staged_input,
                 &plan.query_theme,
                 &Value::Object(pool.store().clone()),
             )?;
@@ -1543,8 +1479,6 @@ mod tests {
         })
         .unwrap();
 
-        let staged_source = std::fs::read_to_string(plan.layout.entry_path("source.typ")).unwrap();
-        assert!(staged_source.contains("#import \"/_runtime/calepin.typ\" as calepin"));
         assert_eq!(
             plan.layout.artifact_dir,
             plan.layout.root.join("_runtime/paper")
@@ -1817,8 +1751,7 @@ mod tests {
             store_input: String::new(),
             setup_config: crate::typst::query::SetupConfig::default(),
             initializers: serde_json::Map::new(),
-            staged_input: PathBuf::new(),
-            runtime_import: String::new(),
+            entry: EntryWriter::default(),
             page_meta: None,
             image_meta: ImageMetaDocument::default(),
             output: None,
@@ -1848,147 +1781,33 @@ mod tests {
         assert_ne!(export, fs::read(path).unwrap());
     }
 
-    /// Target paths of every `#import "<path>" ...` statement in a generated
-    /// wrapper, in source order. Used to assert on which locations the
-    /// wrapper actually imports from, rather than pinning the exact
-    /// generated import syntax around them.
-    fn import_targets(source: &str) -> Vec<&str> {
-        source
-            .match_indices("#import \"")
-            .filter_map(|(start, matched)| {
-                let rest = &source[start + matched.len()..];
-                rest.find('"').map(|end| &rest[..end])
-            })
-            .collect()
-    }
-
+    /// A theme can place the text anywhere. Its own import of the library must
+    /// follow the asset directory that the document uses.
     #[test]
-    fn render_wrapper_rewrites_notebook_theme_runtime_import() {
+    fn entry_holds_the_theme_and_one_copy_of_the_text() {
         let dir = tempfile::tempdir().unwrap();
         let layout = test_layout(dir.path());
-        // The theme's own template authors it against the well-known default
-        // runtime path; this document uses a custom asset directory instead.
-        let notebook_theme = crate::theme::NotebookSource {
-            source: "#import \"/.calepin/calepin.typ\": _html-themed-raw-block\n".to_string(),
-        };
-
-        let wrapper = write_render_wrapper(
-            &layout,
-            "/_runtime/calepin.typ",
-            None,
-            &[],
-            Some(&notebook_theme),
-            None,
+        let theme = dir.path().join("theme");
+        std::fs::create_dir_all(theme.join("layouts")).unwrap();
+        std::fs::write(
+            theme.join("layouts/pdf.typ"),
+            "#import \"/.calepin/calepin.typ\": elements\n{{ doc.body }}\n[#emph[Appendix]]\n",
         )
         .unwrap();
-        let contents = std::fs::read_to_string(dir.path().join(wrapper)).unwrap();
+        std::fs::write(&layout.input, "The text.\n").unwrap();
+        let writer = EntryWriter::new(&layout, "/_runtime/calepin.typ".into()).unwrap();
+        let entry = writer
+            .write_query(
+                &layout,
+                &crate::theme::ThemeSelection::Dir(theme),
+                &Value::Null,
+            )
+            .unwrap();
+        let contents = std::fs::read_to_string(dir.path().join(entry)).unwrap();
 
-        // Every import in the wrapper, including the one rewritten out of the
-        // theme's own source, must resolve to this document's actual runtime
-        // location: importing from the theme-authored default path would
-        // fail to find the runtime here.
-        let targets = import_targets(&contents);
-        assert!(
-            !targets.is_empty() && targets.iter().all(|target| *target == "/_runtime/calepin.typ"),
-            "every import must target the document's actual runtime path, none the theme's default: {targets:?}"
-        );
-    }
-
-    #[test]
-    fn render_wrapper_keeps_notebook_theme_source_intact() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = test_layout(dir.path());
-        let notebook_theme = crate::theme::NotebookSource {
-            source: "#let notebook-theme-marker = true\n".to_string(),
-        };
-
-        let wrapper = write_render_wrapper(
-            &layout,
-            "/.calepin/calepin.typ",
-            None,
-            &[],
-            Some(&notebook_theme),
-            None,
-        )
-        .unwrap();
-        let contents = std::fs::read_to_string(dir.path().join(wrapper)).unwrap();
-
-        // The theme source is spliced in verbatim (not paraphrased or
-        // dropped): a binding it defines is still present, textually intact.
-        assert!(contents.contains("#let notebook-theme-marker = true"));
-        // With no `include_input`, the wrapper must not include anything of
-        // its own: the theme template alone is responsible for pulling in
-        // the document body (typically through its own `{{ doc.body }}`
-        // seam, already inlined into `notebook_theme.source` upstream).
-        assert!(
-            !contents.contains("#include"),
-            "wrapper must not add its own include when include_input is None:\n{contents}"
-        );
-    }
-
-    #[test]
-    fn render_wrapper_does_not_duplicate_template_owned_body() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = test_layout(dir.path());
-        let notebook_theme = crate::theme::NotebookSource {
-            source: "#include \"/.calepin/paper/source.typ\"\n[#emph[Appendix]]\n".to_string(),
-        };
-
-        let wrapper = write_render_wrapper(
-            &layout,
-            "/.calepin/calepin.typ",
-            None,
-            &[],
-            Some(&notebook_theme),
-            None,
-        )
-        .unwrap();
-        let contents = std::fs::read_to_string(dir.path().join(wrapper)).unwrap();
-
-        assert_eq!(
-            contents
-                .matches("#include \"/.calepin/paper/source.typ\"")
-                .count(),
-            1
-        );
-        assert!(contents.contains("[#emph[Appendix]]"));
-    }
-
-    #[test]
-    fn render_wrapper_themes_generic_raw_blocks_in_paged_output() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = test_layout(dir.path());
-        let staged_input = PathBuf::from(".calepin/paper/source.typ");
-
-        let wrapper = write_render_wrapper(
-            &layout,
-            "/.calepin/calepin.typ",
-            Some(&staged_input),
-            &["bash"],
-            None,
-            None,
-        )
-        .unwrap();
-        let contents = std::fs::read_to_string(dir.path().join(wrapper)).unwrap();
-
-        // The generic fallback rule's `_raw-chunk-langs` list (task 3.6: it
-        // used to be referenced without anything defining it) must actually
-        // be bound in the wrapper, and bound to the exact langs this
-        // document recognizes as executable chunks: the builtins plus every
-        // Jupyter kernel passed in, deduplicated. This is what
-        // `raw_chunk_langs` computes, so check the wrapper's binding against
-        // that function's own output rather than a hand-pinned string list.
-        let expected_langs = super::staging::raw_chunk_langs(&["bash"]);
-        let binding = contents
-            .lines()
-            .find(|line| line.trim_start().starts_with("#let _raw-chunk-langs ="))
-            .unwrap_or_else(|| panic!("wrapper must bind _raw-chunk-langs:\n{contents}"));
-        for lang in &expected_langs {
-            assert!(
-                binding.contains(&format!("\"{lang}\"")),
-                "_raw-chunk-langs binding is missing `{lang}`: {binding}"
-            );
-        }
+        assert_eq!(contents.matches("The text.").count(), 1, "{contents}");
+        assert!(contents.contains("[#emph[Appendix]]"), "{contents}");
+        assert!(!contents.contains("/.calepin/calepin.typ"), "{contents}");
     }
 
     #[test]

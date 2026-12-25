@@ -1388,7 +1388,7 @@ fn typst_compile_raw_size_applies_to_rewritten_and_explicit_chunks() {
 #set page(width: 420pt, height: 220pt, margin: 16pt)
 #set text(size: 20pt)
 #calepin.setup(fenced-chunks: true, echo: true)
-#show: calepin._default-chunk-chrome
+#show: calepin._entry
 
 #calepin._fenced-chunk("python", raw("print(\"rewritten\")\n", block: true, lang: "python"))
 
@@ -1433,7 +1433,7 @@ fn compile_chunk_chrome_svg(extra: &str) -> String {
 
 #set page(width: 420pt, height: 260pt, margin: 16pt)
 #calepin.setup(fenced-chunks: true, echo: true)
-#show: calepin._default-chunk-chrome
+#show: calepin._entry
 {extra}
 
 #calepin._fenced-chunk("python", raw("print(\"hello\")\n", block: true, lang: "python"))
@@ -1525,7 +1525,7 @@ fn typst_compile_stripped_input_does_not_re_enter_chunk_detection() {
         r##"#import ".calepin/calepin.typ"
 
 #calepin.setup(fenced-chunks: true, echo: true)
-#show: calepin._default-chunk-chrome
+#show: calepin._entry
 #show <calepin-input>: it => it.body
 
 #calepin._fenced-chunk("python", raw("print(\"unique-marker\")\n", block: true, lang: "python"))
@@ -1640,7 +1640,7 @@ fn typst_compile_document_raw_theme_leaves_chunk_detection_intact() {
 
 #set page(width: 420pt, height: 260pt, margin: 16pt)
 #calepin.setup(fenced-chunks: true, echo: true)
-#show: calepin._default-chunk-chrome
+#show: calepin._entry
 #set raw(theme: "custom.tmTheme")
 
 #calepin._fenced-chunk("python", raw("x = 41\n", block: true, lang: "python"))
@@ -2424,30 +2424,6 @@ fn typst_query_emits_crossref_labels_for_qmd_label() {
     assert!(stdout.contains(r#""crossref-labels""#), "{stdout}");
     assert!(stdout.contains(r#""fig-qmd""#), "{stdout}");
     assert!(stdout.contains(r#""label": "fig-qmd""#), "{stdout}");
-}
-
-#[test]
-fn typst_query_emits_crossref_labels_for_trailing_fence_label_metadata() {
-    skip_if_no_typst!();
-
-    let dir = tempdir_in_manifest("calepin-runtime-test-");
-    write_runtime(dir.path()).unwrap();
-    let input = dir.path().join("paper.typ");
-    std::fs::write(
-        &input,
-        r##"#import ".calepin/calepin.typ"
-
-#calepin.chunk("r")[```r
-1+1
-``` #metadata((label: "fig-trailing")) <calepin-fence-label>]
-"##,
-    )
-    .unwrap();
-
-    let stdout = typst_query(dir.path(), &input, "<calepin-chunk>");
-    assert!(stdout.contains(r#""crossref-labels""#), "{stdout}");
-    assert!(stdout.contains(r#""fig-trailing""#), "{stdout}");
-    assert!(stdout.contains(r#""label": "fig-trailing""#), "{stdout}");
 }
 
 #[test]

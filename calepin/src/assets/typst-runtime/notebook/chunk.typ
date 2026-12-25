@@ -214,39 +214,9 @@
   }
 }
 
-#let _metadata-fence-label(node) = {
-  if node.has("label") and node.label == <calepin-fence-label> {
-    let value = node.value
-    if type(value) == dictionary and value.at("label", default: none) != none {
-      return _label-name(value.at("label"))
-    }
-    panic("calepin.chunk: trailing fence label metadata is malformed")
-  }
-  none
-}
-
 #let _fence-label-from-body(body) = {
-  let labels = ()
   let raw = _raw-node(body)
-  if raw.has("label") {
-    labels.push(_label-name(raw.label))
-  }
-  if body.has("children") {
-    for child in body.children {
-      let label = _metadata-fence-label(child)
-      if label != none {
-        labels.push(label)
-      }
-    }
-  }
-  if labels.len() > 1 {
-    panic("calepin.chunk: label supplied more than once")
-  }
-  if labels.len() == 1 {
-    labels.first()
-  } else {
-    none
-  }
+  if raw.has("label") { _label-name(raw.label) } else { none }
 }
 
 // Drop the leading `#|` option lines, exactly as Rust's header parser does

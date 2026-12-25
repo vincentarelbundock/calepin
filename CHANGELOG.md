@@ -7,6 +7,8 @@
 - Overlapping builds of the same document or website now wait for each other. You can still compile or export a document while `calepin watch` is running.
 - Entries of `calepin.pages()` now have a `thumbnail` field with the first visible figure of each page.
 - Hiding code or results on a website page now takes effect without rerunning the page.
+- A chunk inside a list item no longer splits the list in two.
+- Two chunks with the same label now always give an error. When one was labeled like an unlabeled chunk, such as `chunk-1`, Calepin showed the wrong results.
 - Keep Jupyter display updates in the same chunk as the original display.
 - A Jupyter kernel that crashes while running a chunk now gives an error. Calepin used to wait forever.
 - Use `calepin export` to share saved results (it tells you when the notebook contains hidden code, hidden results or stored values) and `calepin.notebook` to read them in another document.

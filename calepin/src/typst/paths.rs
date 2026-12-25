@@ -12,7 +12,10 @@ pub(crate) const CALEPIN_DIR: &str = ".calepin";
 pub const ENTRY_FILE_PREFIX: &str = ".calepin-entry.";
 
 /// Suffixes appended after the document stem, one per generated entry file.
-pub const ENTRY_FILE_NAMES: &[&str] = &["source.typ", "wrapper.typ", "query-wrapper.typ"];
+pub const RENDER_ENTRY: &str = "wrapper.typ";
+pub const QUERY_ENTRY: &str = "query-wrapper.typ";
+/// Older versions also wrote `source.typ`, and may have left one behind.
+pub const ENTRY_FILE_NAMES: &[&str] = &[RENDER_ENTRY, QUERY_ENTRY, "source.typ"];
 
 /// True when `path` names a generated entry file. Callers that walk a project
 /// tree (website discovery, static copying, link checks, the watcher) use this
@@ -44,7 +47,7 @@ static SWEPT_DOCUMENTS: std::sync::OnceLock<std::sync::Mutex<std::collections::H
 /// document makes those strays self-healing rather than cumulative.
 ///
 /// The once-per-process guard matters: `prepare_preprocess_plan` runs again on
-/// every watch iteration, and `write_staged_source` leaves an unchanged file
+/// every watch iteration, and `EntryWriter` leaves an unchanged file
 /// untouched so its mtime stays put. Deleting on each iteration would bump the
 /// mtime every time and make the child `typst watch` re-render on edits that
 /// change nothing it can see.

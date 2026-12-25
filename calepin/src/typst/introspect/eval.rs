@@ -89,7 +89,7 @@ fn preprocess_metadata_for_target(
         &format!(
             r#"(
   setup: query(selector(<calepin-config>).or(<{PAGE_META_LABEL}>)),
-  chunks: query(raw.where(block: true).or(<calepin-fence-label>).or(<calepin-chunk>)),
+  chunks: query(<calepin-chunk>),
   initializers: query(<calepin-store-initializer>),
 )"#
         ),

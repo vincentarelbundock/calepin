@@ -10,7 +10,7 @@
 #import "core/target.typ" as target
 #import "core/store.typ" as storemod
 #import "notebook/chunk-support.typ" as chunksupport
-#import "notebook/chrome.typ" as chrome
+#import "notebook/chrome.typ" as chrome-rules
 #import "notebook/code.typ" as code
 #import "notebook/defaults.typ" as defaults
 #import "notebook/render.typ" as render
@@ -69,18 +69,14 @@
   }
 }
 
-// `results` names a saved notebook, so that plain Typst can show it. Under
-// Calepin the results of the current build always win.
-#let _document(config, results: none, body) = {
-  if results != none and not target._is-managed() {
-    runtimeconfig._document-config.update((results: results))
-  }
-  show ref: _subfigure-ref
-  // Which languages run is decided by `_fenced-chunk` alone, from the
-  // document's own `fenced-chunks` setting. Gating here on a language list
-  // instead would make the decision depend on data that differs between the
-  // query and render passes, which is what desynchronises the `chunk-N`
-  // counter (issue #108).
+// Runs the fences that are not at the top level of the compiled document, such
+// as those in included files, lists and function arguments.
+//
+// Which languages run is decided by `_fenced-chunk` alone, from the document's
+// own `fenced-chunks` setting. Any other condition here could differ between
+// the query and render passes, which would desynchronise the `chunk-N` counter
+// (issue #108).
+#let _running-fences(config, body) = {
   show raw.where(block: true, theme: auto): it => {
     let lang = if it.has("lang") { it.lang } else { none }
     if chunks._disable-raw-chunk-transforms.get() {
@@ -93,21 +89,52 @@
       code._html-themed-raw-block(it)
     }
   }
+  body
+}
+
+// `results` names a saved notebook, so that plain Typst can show it. Under
+// Calepin the results of the current build always win.
+#let _document(config, results: none, body) = {
+  if results != none and not target._is-managed() {
+    runtimeconfig._document-config.update((results: results))
+  }
+  show ref: _subfigure-ref
+  show: _running-fences.with(config)
   chunksupport._recording-style(body)
 }
 
 #let document(results: none, body) = _document(none, results: results, body)
 
-// Used by the entry file that Calepin compiles. It makes the current results
-// available to chapters that import the Typst package instead of this copy.
-#let _publish-config(body) = {
+// Calepin applies this to every document it compiles. `chrome` is off for the
+// `typst` theme, which leaves the look of chunks to the document.
+#let _entry(chrome: true, generation: none, body) = {
   let config = runtimeconfig._runtime-config()
+  let results = config.at("results", default: none)
+  if generation != none and results not in (none, "") {
+    if _read-results(results).generation != generation {
+      panic("Calepin results changed while this render was starting; Typst will retry with the completed build")
+    }
+  }
+  // Chapters that import the Typst package read the same results.
   for (key, value) in config {
     if key != "source-dir" and type(value) == str and value != "" { config.insert(key, path(value)) }
   }
   runtimeconfig._document-config.update(config)
-  body
+
+  // HTML export drops a heading's label. Calepin reads this marker to set the
+  // heading's `id`, then removes it.
+  show heading: it => {
+    if target._is-html() and "label" in it.fields() {
+      std.html.elem("calepin-heading-anchor", attrs: (data-id: str(it.label)))
+    }
+    it
+  }
+  show: _running-fences.with(none)
+  if chrome { chrome-rules._default-chunk-chrome(body) } else { body }
 }
+
+// `target()` tells a document which format it is compiled to.
+#let _target-name() = if target._is-html() { "html" } else { "paged" }
 
 #let _bind(config) = {
   let config = runtimeconfig._runtime-config(bound: config)
@@ -131,12 +158,8 @@
 #let _is-query = target._is-query
 #let _is-render = target._is-render
 #let _call-defaults = defaults._call-defaults
-#let _disable-raw-chunk-transforms = chunksupport._disable-raw-chunk-transforms
 #let _resolve-options = options._resolve-options
 #let _html-themed-raw-block = code._html-themed-raw-block
-#let _default-chunk-chrome = chrome._default-chunk-chrome
-#let _without-raw-chunk-transforms = chunksupport._without-raw-chunk-transforms
-#let _outside-raw = chunksupport._outside-raw
-#let _fenced-chunks-runs = chunks._fenced-chunks-runs
+#let _default-chunk-chrome = chrome-rules._default-chunk-chrome
 #let _resolve-asset-href = assets._resolve-asset-href
 #let _resolve-asset-path = assets._resolve-asset-path

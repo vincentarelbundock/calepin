@@ -2733,17 +2733,86 @@ fn document_body_target_helper_compiles_under_notebook_theme() {
     assert!(html.contains("HTML_TARGET_MARKER"), "{html}");
 }
 
+/// Fences reach the library in two ways: the ones at the top level are replaced
+/// in the source, the others are found while Typst runs.
+#[test]
+fn fences_run_wherever_they_are_written() {
+    if !has_command("typst") || !has_command("python3") || !has_pdftotext() {
+        return;
+    }
+
+    let run = |theme: &str, setup: &str| {
+        let dir = typst_accessible_tempdir();
+        std::fs::write(
+            dir.path().join("paper.toml"),
+            format!("theme = \"{theme}\"\n"),
+        )
+        .unwrap();
+        let paper = r#"
+```python
+print("ran", "top")
+```
+- An item
+  ```python
+  print("ran", "list")
+  ```
+#block[Text ```python
+print("ran", "block")
+```]
+```typ
+#print("never")
+```
+#include "chapter.typ"
+"#;
+        std::fs::write(dir.path().join("paper.typ"), format!("{setup}{paper}")).unwrap();
+        std::fs::write(
+            dir.path().join("chapter.typ"),
+            "```python\nprint(\"ran\", \"chapter\")\n``` <named>\n",
+        )
+        .unwrap();
+        let output = Command::new(calepin_bin())
+            .args(["compile", "paper.typ", "--config", "paper.toml", "--quiet"])
+            .current_dir(dir.path())
+            .output()
+            .expect("failed to run calepin compile");
+        assert!(
+            output.status.success(),
+            "compile failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = Command::new("pdftotext")
+            .args(["paper.pdf", "-"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let record = std::fs::read(dir.path().join(".calepin/paper/results.ipynb")).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+        (
+            String::from_utf8_lossy(&text.stdout).into_owned(),
+            record["cells"].as_array().unwrap().len(),
+            record,
+        )
+    };
+
+    for theme in ["calepin", "typst"] {
+        let (text, cells, record) = run(theme, "");
+        assert_eq!(cells, 4, "{theme}");
+        for place in ["top", "list", "block", "chapter"] {
+            assert!(text.contains(&format!("ran {place}")), "{theme}: {text}");
+        }
+        cell(&record, "named");
+    }
+    let (text, cells, _) = run("calepin", "#calepin.setup(fenced-chunks: \"r\")\n");
+    assert_eq!(cells, 0);
+    assert!(!text.contains("ran top"), "{text}");
+}
+
 #[test]
 fn typst_theme_themes_generic_raw_blocks_with_a_recognized_lang() {
     if !has_command("typst") {
         return;
     }
 
-    // `_raw-chunk-langs` used to be referenced by the generic raw show rule
-    // (`html_raw_show_rule` in `preprocess/staging.rs`) without anything
-    // defining it, so the first raw block that reached that branch with a
-    // `lang` set failed with "unknown variable". The wrapper now binds it
-    // locally to the langs this document actually recognizes.
     // The body has to be runnable Python, not just any text: `fenced-chunks`
     // defaults to true, so a raw block with a recognized lang is a chunk
     // whatever built it, and this one executes wherever python3 exists. It

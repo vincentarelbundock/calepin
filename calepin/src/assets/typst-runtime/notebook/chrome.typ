@@ -1,11 +1,8 @@
-#import "chunk.typ": _fenced-chunk
-#import "chunk-support.typ": _disable-raw-chunk-transforms, _outside-raw
-#import "code.typ": _html-themed-raw-block, _output-chrome, code-block
+#import "code.typ": _output-chrome, code-block
 
 // Default paged styling for the labeled chunk carriers emitted by `code.typ`.
 //
-// Internal: the generated wrapper applies this, and only when a notebook theme
-// is in play (`staging.rs`). It is not part of the public `calepin.*` surface —
+// Internal: `_entry` applies this, and only when a notebook theme is in play. It is not part of the public `calepin.*` surface —
 // documents restyle chunks through the labels, and themes through their own
 // show rules, so nobody outside Calepin needs to name this transform.
 //
@@ -14,8 +11,7 @@
 // completely. Syntax colors are not part of that: chunk source keeps Calepin's
 // palette under every theme (see `code.typ`), so a chunk and a plain fenced
 // block can differ in color even where all other chrome is gone.
-// Chunks still execute either way — execution is driven by the fenced-chunk
-// rules in the wrapper, not by this transform.
+// Chunks still execute either way.
 //
 // Every rule below reconstructs from `it.body` and never re-displays `it`. That
 // is a correctness condition, not a style choice: a rule that re-displays `it`
@@ -41,27 +37,6 @@
   show <calepin-result>: it => _sized(_output-chrome(it.body, kind: "result"))
   show <calepin-warning>: it => _sized(_output-chrome(it.body, kind: "warning"))
   show <calepin-error>: it => _sized(_output-chrome(it.body, kind: "error"))
-
-  // Fenced blocks in a themed document. The wrapper installs the same detection
-  // for registered languages earlier; this rule is defined last, so it is the
-  // outermost one.
-  //
-  // The condition must not distinguish the query pass from the render pass.
-  // It used to admit every language while querying and only the registered
-  // ones while rendering, so the two passes stepped the automatic `chunk-N`
-  // counter at different rates and every chunk after an unregistered fence
-  // rendered its predecessor's source (issue #108). `_fenced-chunk` decides
-  // from the document's own `fenced-chunks` setting, which is identical in
-  // both passes.
-  show raw.where(block: true, theme: auto): it => {
-    if _disable-raw-chunk-transforms.get() {
-      _html-themed-raw-block(it)
-    } else if it.lang != none {
-      _outside-raw(() => _fenced-chunk(none, it.lang, it))
-    } else {
-      _html-themed-raw-block(it)
-    }
-  }
 
   context _calepin-body-size.update(text.size)
   body

@@ -6,67 +6,38 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
-use std::path::PathBuf;
 
-use anyhow::{Context, Result};
 use typst_syntax::ast::{self, AstNode};
 use typst_syntax::{parse, LinkedNode, SyntaxKind};
 
-use crate::typst::io::write_if_changed;
 use crate::typst::markdown_fence::{is_closing_fence, leading_backtick_count};
-use crate::typst::model::LayoutPaths;
 use crate::typst::runtime::typst_string;
 
 const RUNTIME_IMPORT_LEGACY: &str = "_calepin/calepin.typ";
-const RUNTIME_ALIAS: &str = "calepin_runtime";
-const RUNTIME_DEFAULT_ALIAS: &str = "calepin";
+/// The name of the library in the files that Calepin compiles.
+pub(crate) const LIBRARY_ALIAS: &str = "calepin_runtime";
+const DEFAULT_NAME: &str = "calepin";
 const PREVIEW_IMPORT_PREFIX: &str = "@preview/calepin:";
-
-pub fn write_staged_source(layout: &LayoutPaths, runtime_import: &str) -> Result<PathBuf> {
-    let staged_relative = layout.entry_relative_path("source.typ");
-    let source = std::fs::read_to_string(&layout.input)
-        .with_context(|| format!("failed to read {}", layout.input.display()))?;
-    write_if_changed(
-        &layout.root.join(&staged_relative),
-        stage_user_source(&source, runtime_import),
-    )?;
-    Ok(staged_relative)
-}
-
-pub(crate) fn rewrite_runtime_imports(source: &str, runtime_import: &str) -> String {
-    let rewritten = rewrite_source(source, runtime_import);
-    rewritten.with_imports(runtime_import, false)
-}
 
 /// Authors can call `calepin.setup` or `calepin.chunk` without an import. A
 /// document that imports Calepin itself, under any name, is left as it is.
-fn stage_user_source(source: &str, runtime_import: &str) -> String {
-    let rewritten = rewrite_source(source, runtime_import);
-    let needs_default = !rewritten.imports_calepin;
-    rewritten.with_imports(runtime_import, needs_default)
-}
-
-struct Rewritten {
-    source: String,
-    has_fences: bool,
-    imports_calepin: bool,
-}
-
-impl Rewritten {
-    fn with_imports(self, runtime_import: &str, default: bool) -> String {
-        let import = |alias| format!("#import {} as {alias}\n", typst_string(runtime_import));
-        let mut prefix = String::new();
-        if default {
-            prefix.push_str(&import(RUNTIME_DEFAULT_ALIAS));
-        }
-        if self.has_fences {
-            prefix.push_str(&import(RUNTIME_ALIAS));
-        }
-        prefix + &self.source
+pub(crate) fn adapt_document(source: &str, library: &str) -> String {
+    let (text, imports_calepin) = rewrite_source(source, library);
+    if imports_calepin {
+        return text;
     }
+    format!(
+        "#import {} as {DEFAULT_NAME}\n{text}",
+        typst_string(library)
+    )
 }
 
-fn rewrite_source(source: &str, runtime_import: &str) -> Rewritten {
+pub(crate) fn adapt_theme(source: &str, library: &str) -> String {
+    rewrite_source(source, library).0
+}
+
+/// Returns the new source, and whether it imports Calepin.
+fn rewrite_source(source: &str, runtime_import: &str) -> (String, bool) {
     let mut source = lengthen_fences(source);
     let tree = parse(&source);
     let root = LinkedNode::new(&tree);
@@ -89,10 +60,9 @@ fn rewrite_source(source: &str, runtime_import: &str) -> Rewritten {
         }
     });
     if !imports_calepin {
-        stores.insert(format!("{RUNTIME_DEFAULT_ALIAS}.store"));
+        stores.insert(format!("{DEFAULT_NAME}.store"));
     }
 
-    let mut has_fences = false;
     visit(&root, &mut |node| {
         if let Some(access) = node.cast::<ast::FieldAccess>() {
             // `set` is a keyword, so the library cannot define a function with
@@ -102,7 +72,7 @@ fn rewrite_source(source: &str, runtime_import: &str) -> Rewritten {
                 edits.push((node.range().end..node.range().end, "_".to_string()));
             }
         } else if let Some(fence) = Fence::find(node, &source) {
-            has_fences |= fence.rewrite(&source, &mut edits);
+            fence.rewrite(&source, &mut edits);
         }
     });
 
@@ -110,11 +80,7 @@ fn rewrite_source(source: &str, runtime_import: &str) -> Rewritten {
     for (range, text) in edits.into_iter().rev() {
         source.replace_range(range, &text);
     }
-    Rewritten {
-        source,
-        has_fences,
-        imports_calepin,
-    }
+    (source, imports_calepin)
 }
 
 fn visit(node: &LinkedNode, action: &mut impl FnMut(&LinkedNode)) {
@@ -131,7 +97,7 @@ fn collect_store_names(import: ast::ModuleImport, stores: &mut HashSet<String>) 
     }
     match import.imports() {
         None if import.new_name().is_none() => {
-            stores.insert(format!("{RUNTIME_DEFAULT_ALIAS}.store"));
+            stores.insert(format!("{DEFAULT_NAME}.store"));
         }
         None => {}
         Some(ast::Imports::Wildcard) => {
@@ -199,18 +165,17 @@ impl<'a> Fence<'a> {
 
     /// Calls the library in place of the fence. This does not depend on show
     /// rules, so a document's own rules for listings cannot replace a chunk.
-    /// Returns whether the library is needed.
-    fn rewrite(&self, source: &str, edits: &mut Vec<(Range<usize>, String)>) -> bool {
+    fn rewrite(&self, source: &str, edits: &mut Vec<(Range<usize>, String)>) {
         let end = self.range.end;
         let (function, tail) = if self.in_chunk_call {
             if !self.tag.contains('.') {
-                return false;
+                return;
             }
             ("_fence", end..end)
         } else if self.starts_line && !matches!(self.tag, "typ" | "typst") {
             ("_fenced-chunk", end..end)
         } else {
-            return false;
+            return;
         };
         let label = (!self.in_chunk_call)
             .then(|| trailing_label(source, end))
@@ -221,14 +186,13 @@ impl<'a> Fence<'a> {
         };
         edits.push((
             self.range.start..self.range.start,
-            format!("#{RUNTIME_ALIAS}.{function}({}, ", typst_string(self.tag)),
+            format!("#{LIBRARY_ALIAS}.{function}({}, ", typst_string(self.tag)),
         ));
         if self.lang.as_deref() != Some(self.tag) {
             // Any word Typst reads whole will do: the call names the engine.
             edits.push((self.range.start + self.ticks..self.tag_end, "x".to_string()));
         }
         edits.push((tail, format!("{label});")));
-        true
     }
 }
 
@@ -343,14 +307,14 @@ mod tests {
     const LIBRARY: &str = "/.calepin/calepin.typ";
 
     fn stage(source: &str) -> String {
-        stage_user_source(source, LIBRARY)
+        adapt_document(source, LIBRARY)
     }
 
     /// Nothing changed, apart from the import that every document receives.
     fn assert_untouched(source: &str) {
         let staged = stage(source);
         assert!(staged.ends_with(source), "{staged}");
-        assert!(!staged.contains(RUNTIME_ALIAS), "{staged}");
+        assert!(!staged.contains(LIBRARY_ALIAS), "{staged}");
     }
 
     #[test]
@@ -367,7 +331,7 @@ mod tests {
             for tail in ["", " as cp", ": chunk, inline", ": *"] {
                 let source =
                     format!("#metadata(\"https://x.org\") #import \"{path}\"{tail}\nText\n");
-                let staged = stage_user_source(&source, "/custom/calepin.typ");
+                let staged = adapt_document(&source, "/custom/calepin.typ");
                 let expected = format!(
                     "#metadata(\"https://x.org\") #import \"/custom/calepin.typ\"{tail}\nText\n"
                 );
@@ -425,7 +389,7 @@ mod tests {
                 return;
             };
             let callee = call.callee().to_untyped().full_text();
-            if !callee.starts_with(RUNTIME_ALIAS) {
+            if !callee.starts_with(LIBRARY_ALIAS) {
                 return;
             }
             let (mut engine, mut label, mut code) = (None, None, None);
@@ -467,6 +431,18 @@ mod tests {
                 chunk("r", Some("plot"), "1")
             ]
         );
+    }
+
+    #[test]
+    fn fences_stay_in_their_list_item() {
+        let staged = adapt_document("- One\n\n  ```r\n  1\n  ```\n\n- Two\n", LIBRARY);
+        let tree = parse(&staged);
+        let mut inside = false;
+        visit(&LinkedNode::new(&tree), &mut |node| {
+            inside |= node.kind() == SyntaxKind::ListItem
+                && node.get().full_text().contains(LIBRARY_ALIAS);
+        });
+        assert!(inside, "{staged}");
     }
 
     #[test]

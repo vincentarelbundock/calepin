@@ -3,7 +3,6 @@ pub(crate) mod cli;
 pub(crate) mod compile;
 mod crossref;
 mod execute;
-mod fence_label;
 mod introspect;
 pub(crate) mod io;
 mod markdown_fence;

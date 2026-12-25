@@ -36,8 +36,8 @@ and binary decoding. The CLI bundles the shared Rust reader as WASM alongside th
    - Labeled, unstyled input/output carriers (`_input-block`, `_output-block`)
      plus the internal chrome helpers (`code-block`, `_output-block`) and the
      HTML/paged source wrappers. Styling is applied by show rules, not here.
-   - `chrome.typ` holds `default-chunk-chrome`, the show rules a theme bundle
-     opts into for that styling, plus fenced-block handling in themed documents.
+   - `chrome.typ` holds `_default-chunk-chrome`, the show rules for that styling.
+     `_entry` in `lib.typ` applies them unless the theme is `typst`.
 12. `assets/typst-runtime/notebook/render.typ`
    - Figure and result rendering utilities
      (`_render-results` -> `_render-item` -> `_render-display-item`), with
@@ -46,8 +46,9 @@ and binary decoding. The CLI bundles the shared Rust reader as WASM alongside th
     - `setup()` plus internal option resolution, with the historical
       `_resolve-options(engine, args)` wrapper retained for themes.
 14. `assets/typst-runtime/notebook/chunk.typ`
-    - Public chunking API (`chunk`, `inline`, `_fenced-chunk`)
-    - Query/render dispatch (`_emit-chunk`), label handling, raw-block interception
+    - Public chunking API (`chunk`, `inline`) and `_fenced-chunk`, which decides
+      whether a fence runs
+    - Query/render dispatch (`_emit-chunk`) and label handling
 
 15. `assets/typst-runtime/elements/mod.typ`
    - Public element namespace and helpers, currently including `elements.gallery`

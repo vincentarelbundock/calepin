@@ -3,8 +3,7 @@ use serde_json::Value;
 
 use super::value::{extract_text, parse_metadata_values, value_for};
 use crate::typst::model::{
-    DisplayOptions, ExecOptions, FencedChunks, ResultsLocation, ResultsMode, ScriptDestination,
-    SetupDefaults,
+    DisplayOptions, ExecOptions, ResultsLocation, ResultsMode, ScriptDestination, SetupDefaults,
 };
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -159,6 +158,7 @@ fn parse_display_options(
 }
 
 fn parse_setup_defaults(value: &Value, base: &SetupDefaults) -> Result<SetupDefaults> {
+    check_fenced_chunks(value)?;
     Ok(SetupDefaults {
         script: parse_script_destination(value, &base.script)?,
         echo: bool_option(value, "echo", base.echo)?,
@@ -203,27 +203,16 @@ fn parse_setup_defaults(value: &Value, base: &SetupDefaults) -> Result<SetupDefa
         tbl_caption: caption_option_with_default(value, "tbl-caption", &base.tbl_caption)?,
         lst_caption: caption_option_with_default(value, "lst-caption", &base.lst_caption)?,
         kind: string_option_with_default(value, "kind", &base.kind)?,
-        fenced_chunks: fenced_chunks_option(value, &base.fenced_chunks)?,
         theme: raw_option(value, "theme").or_else(|| base.theme.clone()),
     })
 }
 
-fn fenced_chunks_option(value: &Value, base: &FencedChunks) -> Result<FencedChunks> {
+/// The library applies this setting. Only mistakes are reported here.
+fn check_fenced_chunks(value: &Value) -> Result<()> {
     match value.get("fenced-chunks") {
-        None | Some(Value::Null) => Ok(base.clone()),
-        Some(Value::Bool(false)) => Ok(FencedChunks::Off),
-        Some(Value::Bool(true)) => Ok(FencedChunks::All),
-        Some(Value::String(lang)) => Ok(FencedChunks::Only(vec![lang.clone()])),
-        Some(Value::Array(items)) => {
-            let mut langs = Vec::with_capacity(items.len());
-            for item in items {
-                let Some(lang) = item.as_str() else {
-                    return Err(anyhow!("`fenced-chunks` array entries must be strings"));
-                };
-                langs.push(lang.to_string());
-            }
-            Ok(FencedChunks::Only(langs))
-        }
+        None | Some(Value::Null | Value::Bool(_) | Value::String(_)) => Ok(()),
+        Some(Value::Array(items)) if items.iter().all(Value::is_string) => Ok(()),
+        Some(Value::Array(_)) => Err(anyhow!("`fenced-chunks` array entries must be strings")),
         Some(other) => Err(anyhow!("invalid `fenced-chunks` value: {other}")),
     }
 }

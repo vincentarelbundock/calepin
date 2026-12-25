@@ -126,15 +126,6 @@ fn default_results_location() -> ResultsLocation {
     ResultsLocation::Statement
 }
 
-/// Which plain fenced blocks auto-run as chunks: none, every engine, or a
-/// specific set of engine names.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum FencedChunks {
-    Off,
-    All,
-    Only(Vec<String>),
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ScriptDestination {
@@ -145,16 +136,6 @@ pub enum ScriptDestination {
 impl Default for ScriptDestination {
     fn default() -> Self {
         Self::Enabled(true)
-    }
-}
-
-impl FencedChunks {
-    pub fn allows(&self, lang: &str) -> bool {
-        match self {
-            FencedChunks::Off => false,
-            FencedChunks::All => true,
-            FencedChunks::Only(langs) => langs.iter().any(|l| l == lang),
-        }
     }
 }
 
@@ -200,7 +181,6 @@ pub struct SetupDefaults {
     pub lst_caption: Option<String>,
     #[serde(default)]
     pub kind: Option<String>,
-    pub fenced_chunks: FencedChunks,
     /// Document-level theme from `calepin.setup(theme: ...)`: a builtin name, a
     /// project-relative path, or `"typst"` for raw Typst output.
     #[serde(default)]
@@ -237,7 +217,6 @@ impl Default for SetupDefaults {
             tbl_caption: None,
             lst_caption: None,
             kind: None,
-            fenced_chunks: FencedChunks::All,
             theme: None,
         }
     }
