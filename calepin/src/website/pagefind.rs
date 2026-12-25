@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{anyhow, Context, Result};
+use lol_html::{element, rewrite_str, RewriteStrSettings};
 use xxhash_rust::xxh3::xxh3_64;
 
 use super::outputs::remove_stale_output_file;
@@ -58,7 +59,7 @@ pub(super) fn base_url_path_prefix(base_url: &str) -> Option<String> {
 
 pub(super) fn pagefind_signature(out_dir: &Path, pages: &[(PathBuf, String)]) -> Result<u64> {
     let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"calepin-pagefind-v1\0");
+    bytes.extend_from_slice(b"calepin-pagefind-v2\0");
     bytes.extend_from_slice(PAGEFIND_ROOT_SELECTOR.as_bytes());
     bytes.push(0);
     bytes.extend_from_slice(b"keep_index_url=true\0");
@@ -153,6 +154,24 @@ fn pagefind_runtime() -> Result<&'static tokio::runtime::Runtime> {
         .map_err(|error| anyhow!("failed to start Pagefind runtime: {error}"))
 }
 
+/// The page as Pagefind should read it. Pagefind saves the address of the first
+/// image of a page and splits it into words to search. An embedded image is its
+/// own address, so megabytes of base64 would take seconds to index.
+fn without_embedded_images(html: &str) -> Result<String> {
+    let remove_source = element!("img[src^='data:' i]", |image| {
+        image.remove_attribute("src");
+        Ok(())
+    });
+    rewrite_str(
+        html,
+        RewriteStrSettings {
+            element_content_handlers: vec![remove_source],
+            ..RewriteStrSettings::new()
+        },
+    )
+    .context("failed to prepare a page for the search index")
+}
+
 async fn write_pagefind_index_async(
     out_dir: PathBuf,
     pages: Vec<(PathBuf, String)>,
@@ -169,7 +188,11 @@ async fn write_pagefind_index_async(
             .await
             .with_context(|| format!("failed to read {}", path.display()))?;
         index
-            .add_html_file(Some(path.to_string_lossy().into_owned()), Some(url), html)
+            .add_html_file(
+                Some(path.to_string_lossy().into_owned()),
+                Some(url),
+                without_embedded_images(&html)?,
+            )
             .await
             .with_context(|| format!("failed to index {}", path.display()))?;
     }

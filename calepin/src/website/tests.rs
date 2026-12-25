@@ -2118,6 +2118,35 @@ fn pagefind_index_writes_bundle_files_and_pagefind_relative_urls() {
 }
 
 #[test]
+fn search_index_leaves_out_the_data_of_embedded_images() {
+    let temp = tempfile::tempdir().unwrap();
+    let page = temp.path().join("index.html");
+    let data = (0..20_000u64)
+        .map(|seed| format!("{:016x}", xxhash_rust::xxh3::xxh3_64(&seed.to_le_bytes())))
+        .collect::<String>();
+    let html = format!(
+        r#"<!doctype html><html lang="en"><body><main data-pagefind-body><h1>Guide</h1><img src="data:image/png;base64,{data}" alt="A plot"><p>Searchable content.</p></main></body></html>"#
+    );
+    fs::write(&page, &html).unwrap();
+
+    let outputs =
+        write_pagefind_index(temp.path(), &[(page.clone(), "index.html".to_string())]).unwrap();
+
+    let indexed = outputs
+        .iter()
+        .filter(|path| {
+            path.extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| matches!(extension, "pf_fragment" | "pf_index"))
+        })
+        .map(|path| fs::metadata(path).unwrap().len())
+        .sum::<u64>();
+    assert!(indexed > 0);
+    assert!(indexed < 10_000, "the index holds {indexed} bytes");
+    assert_eq!(fs::read_to_string(&page).unwrap(), html);
+}
+
+#[test]
 fn pagefind_signature_tracks_rendered_html_and_urls() {
     let temp = tempfile::tempdir().unwrap();
     let page = temp.path().join("index.html");

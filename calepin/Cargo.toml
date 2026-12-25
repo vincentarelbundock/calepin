@@ -24,6 +24,7 @@ toml = "0.8"
 typst-syntax = "0.15.1"
 anyhow = "1"
 minijinja = "2"
+lol_html = "2.9"
 minify-html = "0.18.1"
 plist = "1"
 pagefind = { version = "1.5.2", default-features = false }

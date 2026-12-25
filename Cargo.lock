@@ -316,6 +316,7 @@ dependencies = [
  "indexmap 2.14.0",
  "indicatif",
  "libc",
+ "lol_html",
  "mimalloc",
  "mime_guess",
  "minify-html",
