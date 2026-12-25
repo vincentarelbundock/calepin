@@ -13,7 +13,7 @@
 // SIGKILL; the bridge installs a SIGTERM handler that shuts down every
 // kernel it started, so a slow-starting kernel does not get orphaned.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use std::path::Path;
 
 use super::subprocess::SubprocessSession;
@@ -24,6 +24,10 @@ use crate::utils::tools;
 const JUPYTER_BRIDGE: &str = r#"
 import sys, traceback, re, json, signal, subprocess, time
 from queue import Empty
+
+# Calepin writes and reads UTF-8. Python would use the code page on Windows.
+sys.stdin.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 try:
     from jupyter_client import KernelManager
@@ -152,6 +156,12 @@ def _get_kernel(kernel_name, timeout, retry=True):
             raise
     return _managers[actual]
 
+class _Lost(Exception):
+    """The results of a chunk are unknown or incomplete.
+
+    Unlike an error in the code, `error: true` does not allow it.
+    """
+
 def _replied(kc, msg_id):
     """Whether the kernel has answered this request on the shell channel."""
     try:
@@ -178,15 +188,12 @@ def _execute(km, kc, code, sentinel, timeout):
             msg = kc.get_iopub_msg(timeout=5 if replied else 1)
         except Empty:
             if replied:
-                parts.append(f"{sentinel}_ERROR:the Jupyter kernel finished, but some of its output was lost")
-                break
+                raise _Lost("the Jupyter kernel finished, but some of its output was lost")
             replied = _replied(kc, msg_id)
             if not replied and not km.is_alive():
-                parts.append(f"{sentinel}_ERROR:the Jupyter kernel stopped before the chunk finished")
-                break
+                raise _Lost("the Jupyter kernel stopped before the chunk finished")
             if timeout is not None and time.monotonic() - last_message > timeout:
-                parts.append(f"{sentinel}_ERROR:kernel timeout: no message for {timeout:g} seconds")
-                break
+                raise _Lost(f"kernel timeout: no message for {timeout:g} seconds")
             continue
         last_message = time.monotonic()
 
@@ -223,8 +230,9 @@ def _execute(km, kc, code, sentinel, timeout):
             display_id = (content.get("transient") or {}).get("display_id")
             if mtype == "update_display_data" and display_id in published - displays.keys():
                 # Earlier cells are already owned by Rust. Never silently
-                # publish an obsolete value, even with error: true.
-                return sentinel + "_CROSS_CELL_DISPLAY"
+                # publish an obsolete value.
+                raise _Lost("Jupyter display updates across chunks are unsupported. "
+                            "Create and update the display in the same chunk.")
             for index in displays.get(display_id, ()):
                 parts[index]["data"] = data
                 parts[index]["metadata"] = metadata
@@ -308,11 +316,10 @@ def _main():
             result = (sentinel + "_SOURCE:" + code + "\n" + sep + "\n"
                       + sentinel + "_UNAVAILABLE:"
                       + f"Jupyter kernel `{kernel_name}` is not installed")
+        except _Lost as lost:
+            result = sentinel + "_LOST:" + str(lost)
         except Exception:
-            tb = traceback.format_exc()
-            sep = sentinel + "_SEP"
-            result = (sentinel + "_SOURCE:" + code + "\n" + sep + "\n"
-                      + sentinel + "_ERROR:" + tb)
+            result = sentinel + "_LOST:" + traceback.format_exc()
 
         print(result, flush=True)
         print(sentinel + "_DONE", flush=True)
@@ -397,10 +404,9 @@ impl JupyterBridgeSession {
             request.code,
         )?;
         let captured = self.proc.execute(&sentinel, &payload)?;
-        anyhow::ensure!(
-            captured.trim_end() != format!("{sentinel}\n{sentinel}_CROSS_CELL_DISPLAY"),
-            "Jupyter display updates across chunks are unsupported. Create and update the display in the same chunk."
-        );
+        if let Some(reason) = captured.strip_prefix(&format!("{sentinel}\n{sentinel}_LOST:")) {
+            bail!("{}", reason.trim_end());
+        }
         Ok(captured)
     }
 

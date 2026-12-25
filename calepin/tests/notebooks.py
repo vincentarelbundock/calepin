@@ -49,9 +49,10 @@ class NotebookTests(unittest.TestCase):
         ]:
             shutil.copytree(source, self.packages / "preview/calepin" / version)
 
-    def command(self, *args, error=None):
+    def command(self, *args, error=None, **variables):
         env = dict(
             os.environ,
+            **variables,
             JUPYTER_PATH=str(self.root / "jupyter"),
             TYPST_PACKAGE_PATH=str(self.packages),
             TYPST_PACKAGE_CACHE_PATH=str(self.root / "cache"),
@@ -238,6 +239,144 @@ Stored #context calepin.store.get("n"), inline #calepin.inline("python", `n + 1`
         self.command("typst", "compile", "paper.typ", "typst.pdf")
         self.assertIn("shown unevaluated", " ".join(words("typst.pdf")))
 
+    def words(self, name="paper.pdf"):
+        return self.command("pdftotext", name, "-").split()
+
+    def test_shared_document_hides_results_that_a_change_could_affect(self):
+        paper = self.root / "paper.typ"
+        source = """#import "@preview/calepin:0.2.0"
+#show: calepin.document.with(results: path("paper.ipynb"))
+#calepin.setup(echo: false)
+```python
+x = "before"
+```
+```python
+print(x, "python")
+```
+```python3
+print("another", "engine")
+```
+"""
+        paper.write_text(source)
+        self.command(CLI, "compile", "paper.typ")
+        self.command(CLI, "export", "paper.typ")
+        shutil.rmtree(self.root / ".calepin")
+        self.command("typst", "compile", "paper.typ")
+        self.assertEqual(self.words(), ["before", "python", "another", "engine"])
+        paper.write_text(source.replace('x = "before"', 'x = "after"'))
+        self.command("typst", "compile", "paper.typ")
+        self.assertEqual(self.words(), ["another", "engine"])
+
+    def test_stored_values_set_in_the_document_can_be_shared(self):
+        paper = self.root / "paper.typ"
+        source = """#import "@preview/calepin:0.2.0"
+#show: calepin.document.with(results: path("paper.ipynb"))
+#calepin.store.set("x", 3)
+Value #context calepin.store.get("x")
+"""
+        paper.write_text(source)
+        self.command(CLI, "compile", "paper.typ")
+        self.command(CLI, "export", "paper.typ")
+        self.assertIn("calepin.store.set_", self.stderr)
+        paper.write_text(source.replace("store.set(", "store.set_("))
+        self.command(CLI, "compile", "paper.typ")
+        self.command(CLI, "export", "paper.typ", "--force")
+        self.assertNotIn("calepin.store.set_", self.stderr)
+        shutil.rmtree(self.root / ".calepin")
+        self.command("typst", "compile", "paper.typ")
+        self.assertEqual(self.words(), ["Value", "3"])
+
+    def test_document_with_its_own_import_reads_its_own_store(self):
+        for name in ["first", "second"]:
+            (self.root / f"{name}.typ").write_text(
+                f"""#import "/.calepin/{name}/calepin.typ"
+#calepin.chunk("python", store-set: "x", echo: false, raw("x = '{name}'"))
+#calepin.store.get("x")
+"""
+            )
+            self.command(CLI, "compile", f"{name}.typ")
+        for name in ["first", "second"]:
+            self.command("typst", "compile", f"{name}.typ")
+            self.assertEqual(self.words(f"{name}.pdf"), [name])
+
+    def test_upgrade_keeps_the_results_of_other_documents(self):
+        nested = self.root / "paper/figures"
+        nested.mkdir(parents=True)
+        for path in [self.root / "paper.typ", nested / "data.typ"]:
+            path.write_text('#import "/.calepin/calepin.typ"\n```python\n1 + 1\n```\n')
+        self.command(CLI, "compile", "paper/figures/data.typ", "--root", ".")
+        figures = self.root / ".calepin/paper/figures"
+        (figures / "plot.svg").write_text("<svg/>")
+        items = [{"data": {"image/svg+xml": {"path": "/.calepin/paper/figures/plot.svg"}}}]
+        (self.root / ".calepin/paper/results.json").write_text(
+            json.dumps({"calepin_version": "0.0.67", "chunks": {"plot": {"items": items}}})
+        )
+        self.command(CLI, "compile", "paper.typ")
+        self.assertFalse((figures / "plot.svg").exists())
+        self.assertTrue((figures / "data/results.ipynb").is_file())
+
+    def test_entry_file_never_shows_the_results_of_other_code(self):
+        paper = self.root / "paper.typ"
+        source = """#import "/.calepin/calepin.typ"
+#calepin.chunk("python", store-set: "x", raw("x = 5"))
+#if calepin.store.get("x") == 5 [#calepin.chunk("python", raw("print(123)"))]
+"""
+        paper.write_text(source)
+        compile = [CLI, "compile", "paper.typ", "--keep-intermediates"]
+        self.command(*compile)
+        entry = self.root / ".calepin-entry.paper.wrapper.typ"
+        old = self.root / "old.typ"
+        old.write_text(entry.read_text())
+        render = ["typst", "compile", "--input", "calepin-mode=render"]
+        render += ["--input", "calepin-results=/.calepin/paper/results.ipynb", "old.typ"]
+        self.command(*render)
+        paper.write_text(source.replace("123", "456"))
+        self.command(*compile)
+        self.command(*render, error="results changed")
+
+    def test_first_build_uses_the_final_display_options(self):
+        (self.root / "paper.typ").write_text("""#import "/.calepin/calepin.typ"
+#let known = calepin.store.get("x") != none
+#calepin.chunk("python", store-set: "x", echo: not known, raw("x = 5; print('output')"))
+""")
+        for _ in range(2):
+            self.command(CLI, "compile", "paper.typ")
+            self.assertEqual(self.words(), ["output"])
+
+    def test_shown_code_is_the_code_that_ran(self):
+        # The page of the second chunk is known only once the first has output.
+        (self.root / "paper.typ").write_text("""#import "/.calepin/calepin.typ"
+#calepin.chunk("python", echo: false, raw("print(*['line'] * 200, sep=chr(10))"))
+#context calepin.chunk("python", raw("print(" + str(here().page()) + ")"))
+""")
+        self.command(CLI, "compile", "paper.typ")
+        words = [word for word in self.words() if word != "line"]
+        self.assertEqual(words, [f"print({words[-1]})", words[-1]])
+
+    def test_forwarded_inputs_reach_the_code(self):
+        (self.root / "paper.typ").write_text("""#import "/.calepin/calepin.typ"
+#let n = sys.inputs.at("n", default: "1")
+#calepin.chunk("python", raw("print(" + n + ")"))
+""")
+        inputs = ["--", "--input", "n=99"]
+        self.command(CLI, "compile", "paper.typ", *inputs)
+        self.assertEqual(self.words(), ["print(99)", "99"])
+        self.command(CLI, "export", "paper.typ", error="stale")
+        self.command(CLI, "export", "paper.typ", *inputs)
+        self.command(CLI, "compile", "paper.typ")
+        self.assertEqual(self.words(), ["print(1)", "1"])
+
+    def test_code_is_utf8_whatever_the_system_uses(self):
+        paper = self.root / "paper.typ"
+        for engine in ["python", "python3"]:
+            with self.subTest(engine):
+                paper.write_text(
+                    '#import "/.calepin/calepin.typ"\n#calepin.setup(echo: false)\n'
+                    f'```{engine}\nprint(len("café"), "naïve ☃")\n```\n'
+                )
+                self.command(CLI, "compile", "paper.typ", PYTHONIOENCODING="cp1252")
+                self.assertEqual(self.words(), ["4", "naïve", "☃"])
+
     def test_measured_text_uses_the_fonts_of_the_document(self):
         def fonts(*args):
             return set(self.command("typst", "fonts", *args).splitlines())
@@ -255,12 +394,14 @@ Stored #context calepin.store.get("n"), inline #calepin.inline("python", `n + 1`
 """
         )
         paper = self.root / "paper.typ"
-        paper.write_text(f'#set text(font: "{font}")\n#include "part.typ"\n')
-        self.command(CLI, "compile", "paper.typ")
-        words = self.command("pdftotext", "paper.pdf", "-").split()
-        self.assertEqual(
-            words[words.index("chunk") + 1], words[words.index("page") + 1]
-        )
+        for include in ['#include "part.typ"', '#let part = "part.typ"\n#include part']:
+            with self.subTest(include):
+                paper.write_text(f'#set text(font: "{font}")\n{include}\n')
+                self.command(CLI, "compile", "paper.typ", "--force")
+                words = self.words()
+                self.assertEqual(
+                    words[words.index("chunk") + 1], words[words.index("page") + 1]
+                )
 
     def test_image_outputs_are_not_execution_inputs(self):
         (
@@ -296,6 +437,7 @@ with Path("runs").open("a") as f:
             ("# don't stop\nopen('photos/a.svg').read()", False),
             ("[open(p).read() for p in Path('photos').glob('*')]", True),
             ("open('photos/' + 'a' + '.svg').read()", True),
+            ("open('photos/a.' + 'svg').read()", True),
         ]:
             with self.subTest(code=code):
                 photo.write_text(svg)
@@ -550,6 +692,9 @@ print(42)
             'send("display_data", data={"text/plain": "no metadata"}, metadata=None)',
             'send("display_data", data={"image/png": "", "text/plain": "empty png"}, metadata={})',
             'send("display_data", data={"image/png": "@@"}, metadata={})\nprint("bad png")',
+            # Three valid bytes that are no image, and a value that nbformat forbids.
+            'send("display_data", data={"image/png": "AAAA", "text/plain": "no png"}, metadata={})',
+            'send("display_data", data={"a/b": {"c": 1}, "text/plain": "other type"}, metadata={})',
             'display("first use", display_id="same")',
             'display("second use", display_id="same")',
         ]
@@ -572,10 +717,13 @@ def send(kind, **content):
             "empty png",
             "bad png",
             "empty or invalid image",
+            "no png",
+            "other type",
             "first use",
             "second use",
         ]:
             self.assertIn(expected, text)
+        nbformat.validate(nbformat.read(self.record, 4))
 
     def test_kernel_that_cannot_answer_stops_the_build(self):
         lost = """print("partial")
@@ -592,9 +740,10 @@ session.send = without_idle"""
             with self.subTest(error):
                 (self.root / "paper.typ").write_text(
                     '#import "/.calepin/calepin.typ" as calepin\n'
-                    f'#calepin.chunk("python3")[```\n{code}\n```]\n'
+                    f'#calepin.chunk("python3", error: true)[```\n{code}\n```]\n'
                 )
                 self.command(CLI, "compile", "paper.typ", error=error)
+                self.assertFalse(self.record.exists())
 
     def test_kernel_may_run_silently_and_fail_its_first_start(self):
         started = self.root / "started"
@@ -817,6 +966,32 @@ print("finished")
             self.assertIn("waiting for another build", self.stderr)
         self.assertEqual(runs.read_text(), "x")
         self.assertIn("finished", self.command("pdftotext", "second.pdf", "-"))
+
+    def test_builds_with_different_artifacts_run_side_by_side(self):
+        # The two builds wait for each other, so that they render together.
+        (
+            self.root / "paper.typ"
+        ).write_text("""#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("python", echo: false)[```
+import os, pathlib, time
+pathlib.Path(f"run-{os.getpid()}").touch()
+while len(list(pathlib.Path().glob("run-*"))) < 2:
+    time.sleep(0.01)
+print("finished")
+```]
+""")
+        command = [CLI, "compile", "paper.typ"]
+        with subprocess.Popen(
+            [*command, "--timeout", "30"], cwd=self.root, stderr=subprocess.PIPE
+        ) as other:
+            self.command(
+                *command, "b.pdf", "--timeout", "30", "--set", "asset-dir=other"
+            )
+            error = other.communicate(timeout=60)[1]
+        self.assertEqual(other.returncode, 0, error)
+        self.assertEqual(self.words(), ["finished"])
+        self.assertEqual(self.words("b.pdf"), ["finished"])
+        self.assertEqual(list(self.root.glob(".calepin-entry*")), [])
 
     def test_killed_export_leaves_nothing_after_the_next_run(self):
         (self.root / "paper.typ").write_text("Hello\n")

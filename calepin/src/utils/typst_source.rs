@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use typst_syntax::ast::{self, AstNode};
 use typst_syntax::{parse, LinkedNode, SyntaxKind, SyntaxNode};
 
+use crate::typst::runtime::GENERATED_HEADER;
+
 pub fn visit(node: &LinkedNode, action: &mut impl FnMut(&LinkedNode)) {
     action(node);
     for child in node.children() {
@@ -36,20 +38,10 @@ pub fn first_string(args: ast::Args) -> Option<String> {
     }
 }
 
-/// Whether fonts could change which chunks a document has, or their code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FontEffect {
-    /// Nothing in the document measures text or asks where something is.
-    None,
-    /// The same, but it uses packages, which could.
-    Packages,
-    /// It measures text, or asks where something is on the page.
-    Measured,
-}
-
-/// Reads the document and the local files that it includes or imports.
-pub fn font_effect(file: &Path, root: &Path) -> FontEffect {
-    let mut effect = FontEffect::None;
+/// Whether the chunks of a document could depend on its fonts, because it
+/// measures something or asks where something is. Reads the document and the
+/// local files that it includes or imports. When in doubt, the answer is yes.
+pub fn depends_on_fonts(file: &Path, root: &Path) -> bool {
     let mut seen = BTreeSet::new();
     let mut files = vec![file.to_path_buf()];
     while let Some(file) = files.pop() {
@@ -57,41 +49,53 @@ pub fn font_effect(file: &Path, root: &Path) -> FontEffect {
             continue;
         }
         let Ok(source) = std::fs::read_to_string(&file) else {
-            return FontEffect::Measured;
+            return true;
         };
-        let mut measured = false;
+        // Calepin's own library measures things, but not to build chunks.
+        if source.starts_with(GENERATED_HEADER) {
+            continue;
+        }
+        let mut unknown = false;
+        // Names that stand for a module, so importing from them reads no file.
+        let mut modules: BTreeSet<String> = STANDARD_MODULES.map(String::from).into();
         visit(&LinkedNode::new(&parse(&source)), &mut |node| {
-            let imported = match node.kind() {
+            let source = match node.kind() {
                 SyntaxKind::Ident => {
-                    let name = node.leaf_text().as_str();
-                    measured |= LAYOUT_FUNCTIONS.contains(&name);
+                    unknown |= LAYOUT_FUNCTIONS.contains(&node.leaf_text().as_str());
                     return;
                 }
                 SyntaxKind::ModuleInclude => node.cast().map(ast::ModuleInclude::source),
                 SyntaxKind::ModuleImport => node.cast().map(ast::ModuleImport::source),
                 _ => return,
             };
-            match imported {
+            match source {
                 Some(ast::Expr::Str(path)) => {
                     let path = path.get();
-                    // Calepin's own library measures nothing.
-                    if path.ends_with("/calepin.typ") || path.starts_with("@preview/calepin:") {
-                    } else if path.starts_with('@') {
-                        effect = FontEffect::Packages;
-                    } else {
+                    let package = path.starts_with("@preview/calepin:");
+                    let calepin = package || path.ends_with("/calepin.typ");
+                    if let Some(import) = node.cast::<ast::ModuleImport>() {
+                        modules.extend(module_names(import, calepin));
+                    }
+                    if !path.starts_with('@') {
                         files.extend(local_file(&path, &file, root));
+                    } else if !package {
+                        unknown = true;
                     }
                 }
-                // A module that is already imported, or a path from a variable.
-                Some(ast::Expr::Ident(_) | ast::Expr::FieldAccess(_)) => {}
-                _ => measured = true,
+                Some(source) if node.kind() == SyntaxKind::ModuleImport => {
+                    let text = source.to_untyped().full_text();
+                    let name = text.split('.').next().unwrap_or_default();
+                    unknown |= !modules.contains(name);
+                }
+                // The path is only known once the document runs.
+                _ => unknown = true,
             }
         });
-        if measured {
-            return FontEffect::Measured;
+        if unknown {
+            return true;
         }
     }
-    effect
+    false
 }
 
 /// The ways to learn about the size or place of something, and `eval`, which
@@ -99,6 +103,23 @@ pub fn font_effect(file: &Path, root: &Path) -> FontEffect {
 const LAYOUT_FUNCTIONS: [&str; 7] = [
     "measure", "layout", "here", "locate", "location", "counter", "eval",
 ];
+
+const STANDARD_MODULES: [&str; 8] = ["calc", "emoji", "html", "math", "pdf", "std", "sym", "sys"];
+
+/// The names that this import gives to modules. The library of Calepin also
+/// contains modules, such as `elements`.
+fn module_names(import: ast::ModuleImport, calepin: bool) -> Vec<String> {
+    let mut names = Vec::new();
+    match (import.new_name(), import.imports()) {
+        (Some(name), _) => names.push(name.get().to_string()),
+        (None, None) => names.extend(import.bare_name().ok().map(|name| name.to_string())),
+        _ => {}
+    }
+    if let (true, Some(ast::Imports::Items(items))) = (calepin, import.imports()) {
+        names.extend(items.iter().map(|item| item.bound_name().get().to_string()));
+    }
+    names
+}
 
 fn local_file(path: &str, from: &Path, root: &Path) -> Option<PathBuf> {
     match path.strip_prefix('/') {
@@ -171,29 +192,43 @@ mod tests {
     fn fonts_matter_only_where_something_is_measured() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("paper.typ");
-        std::fs::create_dir(root.path().join("parts")).unwrap();
-        std::fs::write(root.path().join("parts/plain.typ"), "Text").unwrap();
-        std::fs::write(
-            root.path().join("parts/measured.typ"),
-            "#context measure[Text].width",
-        )
-        .unwrap();
-        for (source, effect) in [
+        for (name, source) in [
+            ("parts/plain.typ", "Text"),
+            ("parts/measured.typ", "#context measure[Text].width"),
             (
-                "#set text(font: \"Inter\")\nI measure here.",
-                FontEffect::None,
+                ".calepin/calepin.typ",
+                &format!("{GENERATED_HEADER}#import \"runtime/lib.typ\": *"),
             ),
-            ("#include \"parts/plain.typ\"", FontEffect::None),
-            ("#import \"/.calepin/calepin.typ\"", FontEffect::None),
-            ("#import \"@preview/cetz:0.4.0\": *", FontEffect::Packages),
-            ("#context here().page()", FontEffect::Measured),
-            ("#include \"parts/measured.typ\"", FontEffect::Measured),
-            ("#include \"/parts/measured.typ\"", FontEffect::Measured),
-            ("#include \"parts/\" + name", FontEffect::Measured),
-            ("#include \"missing.typ\"", FontEffect::Measured),
+            ("lib/calepin.typ", "#let width = measure"),
+        ] {
+            let path = root.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        let library = "#import \"/.calepin/calepin.typ\"";
+        for (source, expected) in [
+            ("#set text(font: \"Inter\")\nI measure here.", false),
+            ("#include \"parts/plain.typ\"", false),
+            (library, false),
+            (
+                &format!("{library}: elements\n#import elements: card"),
+                false,
+            ),
+            (&format!("{library}\n#import calepin.elements: card"), false),
+            ("#import calc: sin", false),
+            ("#import \"lib/calepin.typ\"", true),
+            ("#import \"@preview/cetz:0.4.0\": *", true),
+            ("#context here().page()", true),
+            ("#include \"parts/measured.typ\"", true),
+            ("#include \"/parts/measured.typ\"", true),
+            ("#include \"parts/\" + name", true),
+            ("#let part = \"parts/plain.typ\"\n#include part", true),
+            ("#let part = \"parts/plain.typ\"\n#import part: *", true),
+            ("#include \"missing.typ\"", true),
         ] {
             std::fs::write(&file, source).unwrap();
-            assert_eq!(font_effect(&file, root.path()), effect, "{source}");
+            let depends = depends_on_fonts(&file, root.path());
+            assert_eq!(depends, expected, "{source}");
         }
     }
 }

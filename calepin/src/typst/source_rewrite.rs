@@ -43,34 +43,15 @@ fn rewrite_source(source: &str, runtime_import: &str) -> (String, bool) {
     let root = LinkedNode::new(&tree);
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
 
-    let mut stores = HashSet::new();
-    let mut imports_calepin = false;
-    visit(&root, &mut |node| {
-        let Some(import) = node.cast::<ast::ModuleImport>() else {
-            return;
-        };
-        let Some(path) = node.children().find(|child| child.is::<ast::Str>()) else {
-            return;
-        };
-        let value = path.cast::<ast::Str>().expect("a string").get();
-        if is_calepin_runtime_import(&value, runtime_import) {
-            imports_calepin = true;
-            collect_store_names(import, &mut stores);
-            edits.push((path.range(), typst_string(runtime_import)));
-        }
-    });
-    if !imports_calepin {
-        stores.insert(format!("{DEFAULT_NAME}.store"));
+    let (imports, stores) = calepin_imports(&root, runtime_import);
+    let imports_calepin = !imports.is_empty();
+    for path in imports {
+        edits.push((path, typst_string(runtime_import)));
     }
 
     visit(&root, &mut |node| {
-        if let Some(access) = node.cast::<ast::FieldAccess>() {
-            // `set` is a keyword, so the library cannot define a function with
-            // that name.
-            let target = access.target().to_untyped().full_text();
-            if access.field().get() == "set" && stores.contains(target.as_str()) {
-                edits.push((node.range().end..node.range().end, "_".to_string()));
-            }
+        if is_store_set(node, &stores) {
+            edits.push((node.range().end..node.range().end, "_".to_string()));
         } else if let Some(fence) = Fence::find(node, &source) {
             fence.rewrite(&source, &mut edits);
         }
@@ -81,6 +62,51 @@ fn rewrite_source(source: &str, runtime_import: &str) -> (String, bool) {
         source.replace_range(range, &text);
     }
     (source, imports_calepin)
+}
+
+/// Where the paths of the imports of Calepin are, and the names of its store.
+fn calepin_imports(
+    root: &LinkedNode,
+    runtime_import: &str,
+) -> (Vec<Range<usize>>, HashSet<String>) {
+    let mut paths = Vec::new();
+    let mut stores = HashSet::new();
+    visit(root, &mut |node| {
+        let Some(import) = node.cast::<ast::ModuleImport>() else {
+            return;
+        };
+        let Some(path) = node.children().find(|child| child.is::<ast::Str>()) else {
+            return;
+        };
+        let value = path.cast::<ast::Str>().expect("a string").get();
+        if is_calepin_runtime_import(&value, runtime_import) {
+            collect_store_names(import, &mut stores);
+            paths.push(path.range());
+        }
+    });
+    if paths.is_empty() {
+        stores.insert(format!("{DEFAULT_NAME}.store"));
+    }
+    (paths, stores)
+}
+
+/// Matches `calepin.store.set`. `set` is a keyword, so the library cannot
+/// define a function with that name, and calls it `set_`.
+fn is_store_set(node: &LinkedNode, stores: &HashSet<String>) -> bool {
+    node.cast::<ast::FieldAccess>().is_some_and(|access| {
+        let target = access.target().to_untyped().full_text();
+        access.field().get() == "set" && stores.contains(target.as_str())
+    })
+}
+
+/// Whether the document uses `calepin.store.set`, which plain Typst rejects.
+pub(crate) fn uses_store_set(source: &str) -> bool {
+    let tree = parse(source);
+    let root = LinkedNode::new(&tree);
+    let (_, stores) = calepin_imports(&root, "");
+    let mut found = false;
+    visit(&root, &mut |node| found |= is_store_set(node, &stores));
+    found
 }
 
 /// The names under which this import makes the store available.

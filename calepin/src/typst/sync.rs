@@ -34,8 +34,13 @@ pub fn page_sync_path(layout: &LayoutPaths) -> PathBuf {
     layout.artifact_path("pages.json")
 }
 
-pub fn write_page_sync(typst: &Path, layout: &LayoutPaths, chunks: &[ChunkSpec]) -> Result<()> {
-    let pages = page_anchors(typst, layout)?;
+pub fn write_page_sync(
+    typst: &Path,
+    layout: &LayoutPaths,
+    forwarded: &[String],
+    chunks: &[ChunkSpec],
+) -> Result<()> {
+    let pages = page_anchors(typst, layout, forwarded)?;
     let lines = source_lines_for_chunks(layout, chunks)?;
     let input = slash_path(&layout.input_rel);
     let entries = page_sync_entries(chunks, &pages, &lines, &input);

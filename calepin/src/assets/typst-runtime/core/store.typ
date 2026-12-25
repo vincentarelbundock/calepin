@@ -1,5 +1,5 @@
 #import "config.typ": _context-config
-#import "target.typ": _is-query
+#import "target.typ": _is-managed, _is-query
 #import "results.typ": _results-document
 
 #let _validate-key(key, caller) = {
@@ -15,7 +15,8 @@
 }
 
 #let _snapshot(config: none) = {
-  let runtime-config = _context-config(bound: config)
+  // While Calepin builds, the values of that build always win.
+  let runtime-config = _context-config(bound: if _is-managed() { none } else { config })
   let store-path = runtime-config.at("store", default: none)
   if _is-query() and store-path != none and store-path != "" {
     json(store-path)
@@ -61,8 +62,3 @@
     [#metadata((key: key, value: value)) <calepin-store-initializer>]
   }
 }
-
-#let _bind(config) = (
-  get: (key, ..args) => _get(config, key, ..args),
-  "set": set_,
-)

@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
+use xxhash_rust::xxh3::xxh3_64;
 
 use crate::typst::model::LayoutPaths;
 pub use crate::utils::path::slash_path;
@@ -95,6 +96,18 @@ impl Drop for EntryFilePanicGuard {
     }
 }
 
+/// The stem of a document's generated entry files. Builds that save to
+/// different directories do not wait for each other, so they need other files.
+pub fn entry_stem(input: &Path, artifact_dir: &Path) -> Option<String> {
+    let stem = input.file_stem()?.to_string_lossy();
+    Some(if artifact_dir == Path::new(CALEPIN_DIR) {
+        stem.into_owned()
+    } else {
+        let hash = xxh3_64(slash_path(artifact_dir).as_bytes());
+        format!("{stem}-{:08x}", hash as u32)
+    })
+}
+
 /// Name of one generated entry file for the document with this stem.
 pub fn entry_file_name_for(stem: &str, name: &str) -> String {
     format!("{ENTRY_FILE_PREFIX}{stem}.{name}")
@@ -103,15 +116,12 @@ pub fn entry_file_name_for(stem: &str, name: &str) -> String {
 /// Delete the generated entry files for a document identified by its source
 /// path. Website builds clean up page by page rather than sweeping the source
 /// tree, so a concurrent build or watcher keeps its own in-flight entry files.
-pub fn remove_entry_files_for_document(input: &Path) {
-    let (Some(dir), Some(stem)) = (
-        input.parent(),
-        input.file_stem().and_then(|stem| stem.to_str()),
-    ) else {
+pub fn remove_entry_files_for_document(input: &Path, artifact_dir: &Path) {
+    let (Some(dir), Some(stem)) = (input.parent(), entry_stem(input, artifact_dir)) else {
         return;
     };
     for name in ENTRY_FILE_NAMES {
-        let _ = std::fs::remove_file(dir.join(entry_file_name_for(stem, name)));
+        let _ = std::fs::remove_file(dir.join(entry_file_name_for(&stem, name)));
     }
 }
 
@@ -183,11 +193,7 @@ pub fn resolve_layout_in_dir(
         .unwrap_or_else(|| root_abs.clone());
 
     Ok(LayoutPaths {
-        entry_stem: input_abs
-            .file_stem()
-            .context("missing input stem")?
-            .to_string_lossy()
-            .into_owned(),
+        entry_stem: entry_stem(&input_abs, artifact_dir).context("missing input stem")?,
         root: root_abs,
         input: input_abs,
         input_rel: input_rel.clone(),

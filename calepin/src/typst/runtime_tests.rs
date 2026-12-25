@@ -3128,7 +3128,7 @@ fn typst_compile_hidden_results_alias_suppresses_inline_output() {
         r##"#import ".calepin/calepin.typ"
 
 #calepin.chunk("python", label: "greeting", echo: true, results: "hidden")[`
-pass
+print("not executed by Typst")
 `]
 
 The result appears only at the relocation:
@@ -3148,7 +3148,7 @@ The result appears only at the relocation:
     let count = extracted.matches("ALIAS_12345").count();
     assert_eq!(count, 1, "expected relocated output once: {extracted}");
     assert!(
-        extracted.contains("pass"),
+        extracted.contains("not executed"),
         "expected visible source: {extracted}"
     );
 }

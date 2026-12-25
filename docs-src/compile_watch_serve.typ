@@ -129,7 +129,13 @@ calepin compile paper.typ -- --open
 
 # set path to font directory
 calepin compile paper.typ -- --font-path fonts
+
+# give the document a value, available as `sys.inputs.at("year")`
+calepin compile paper.typ -- --input year=2026
 ```
+
+A chunk can use such a value in its code. Give `calepin export` the same
+arguments in that case.
 
 == Progress output
 <progress-output>

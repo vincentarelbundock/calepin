@@ -12,7 +12,7 @@ pub(crate) mod preprocess;
 mod query;
 pub(crate) mod results;
 mod run;
-mod runtime;
+pub(crate) mod runtime;
 mod script;
 pub(crate) mod session;
 mod source_rewrite;

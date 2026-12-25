@@ -135,6 +135,33 @@ pub fn reject_reserved_typst_inputs(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The forwarded options that can change the content of a document. The query
+/// needs them too, or it would find other chunks than the render shows.
+pub(crate) fn evaluation_args(args: &[String]) -> Vec<String> {
+    const WITH_VALUE: [&str; 5] = [
+        "--input",
+        "--font-path",
+        "--package-path",
+        "--package-cache-path",
+        "--creation-timestamp",
+    ];
+    const FLAGS: [&str; 2] = ["--ignore-system-fonts", "--ignore-embedded-fonts"];
+    let mut kept = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let name = arg.split('=').next().unwrap_or_default();
+        if WITH_VALUE.contains(&name) {
+            kept.push(arg.clone());
+            if name == arg {
+                kept.extend(args.next().cloned());
+            }
+        } else if FLAGS.contains(&name) {
+            kept.push(arg.clone());
+        }
+    }
+    kept
+}
+
 pub(crate) fn validate_forwarded_typst_args(
     args: &[String],
     format: Option<OutputFormat>,

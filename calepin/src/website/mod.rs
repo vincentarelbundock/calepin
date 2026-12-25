@@ -450,6 +450,7 @@ fn build_site(args: WebsiteBuildOptions) -> Result<WebsiteBuildResult> {
         quiet: args.quiet,
         timeout: args.timeout,
         config_overrides: &args.config_overrides,
+        typst_args: &args.typst_args,
         fallback_theme: config_theme.clone(),
         html_syntax_theme: html_syntax_theme.clone(),
         asset_dir: &asset_dir,
@@ -673,7 +674,7 @@ fn build_site(args: WebsiteBuildOptions) -> Result<WebsiteBuildResult> {
         .with_context(|| format!("failed to resolve {}", out_dir.display()))?;
     if args.remove_entries {
         for page in page_fingerprints.keys() {
-            crate::typst::paths::remove_entry_files_for_document(page);
+            crate::typst::paths::remove_entry_files_for_document(page, &asset_dir);
         }
     }
     Ok(WebsiteBuildResult {
@@ -764,7 +765,7 @@ fn watch_site(
             let artifacts = current.src_dir.join(&current.asset_dir);
             if !keep_intermediates && !BuildLock::is_held(&artifacts) {
                 for page in &staged_pages {
-                    crate::typst::paths::remove_entry_files_for_document(page);
+                    crate::typst::paths::remove_entry_files_for_document(page, &current.asset_dir);
                 }
             }
             return Ok(());

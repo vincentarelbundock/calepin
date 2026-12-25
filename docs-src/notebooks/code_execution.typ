@@ -25,6 +25,12 @@ running them, use `calepin compile document.typ --format script`. See
 #link("../compile_watch_serve.html#extract-scripts")[Extract scripts] for output
 templates and extension rules.
 
+= When code runs again
+
+_Calepin_ saves results and reuses them until something they depend on changes: the code or options of a chunk, a stored value, or an image that a chunk reads. It then runs every chunk of the document again. Editing text or display options does not run code.
+
+_Calepin_ does not notice changes in other files, such as a CSV that a chunk reads. Run `calepin compile paper.typ --force` after you change one.
+
 = Sharing saved outputs
 
 After compiling `paper.typ`, run `calepin export paper.typ` to save the code
@@ -45,10 +51,16 @@ Python or R, or in the Typst web app. Import the package and name the notebook:
 ```
 
 `typst compile paper.typ` then shows the same figures, tables and numbers.
-`calepin compile` ignores the saved notebook and uses its own results. After
-you change the code of a chunk, its output is hidden until you compile and
-export again. To read a stored value in such a document, write
-`#context calepin.store.get("name")`.
+`calepin compile` ignores the saved notebook and uses its own results.
+
+After you change the code of a chunk, plain Typst hides its output until you
+compile and export again. It also hides the output of later chunks in the same
+language, because they could depend on that code.
+
+To use the value store in such a document, write
+`#context calepin.store.get("name")` to read a value and
+`#calepin.store.set_("name", 1)` to set one. `set` is a Typst keyword, so
+`calepin.store.set` works only with `calepin compile`.
 
 Another Calepin document can also reuse the saved outputs.
 

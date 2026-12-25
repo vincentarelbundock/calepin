@@ -65,9 +65,12 @@ Each part is one of:
 - `_PLOT:` (a temporary figure path from a native engine)
 - `_RICH:` (a Jupyter MIME bundle with metadata and execution count, or a structured kernel error)
 
-The Jupyter bridge can also answer with the single line `_CROSS_CELL_DISPLAY`
-and no parts. The chunk tried to update a display that belongs to an earlier
-chunk, whose outputs are already final, so the build stops.
+Requests and replies are UTF-8 on every platform.
+
+The Jupyter bridge can also answer with `_LOST:` and a reason, and no parts. The
+results of the chunk are then unknown: the kernel stopped, did not start or did
+not answer in time, or the chunk changed a display of an earlier chunk, whose
+outputs are already final. The build stops, even if the chunk allows errors.
 
 ## Ordering within a chunk
 

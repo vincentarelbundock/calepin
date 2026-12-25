@@ -13,6 +13,7 @@ use std::time::Duration;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::config::{CalepinConfig, ExecutablePaths};
+use crate::typst::compile::evaluation_args;
 use crate::typst::execute::{EnginePool, ExecutionConfig};
 use crate::typst::introspect::preprocess_metadata;
 use crate::typst::io::{ensure_parent, write_if_changed};
@@ -41,7 +42,7 @@ use fingerprint::{preprocess_fingerprint, ExecutionFingerprintInputs};
 use image_meta::{drop_outputs, execution_images, write_image_meta, ImageMetaDocument};
 use staging::EntryWriter;
 
-pub(crate) use image_meta::image_meta_relative_path;
+pub(crate) use image_meta::{image_meta_relative_path, is_whole_image};
 
 #[derive(Debug, Clone)]
 pub struct PreprocessOptions {
@@ -67,6 +68,8 @@ pub struct PreprocessOptions {
     pub asset_dir: Option<PathBuf>,
     /// `key=value` config overrides from the CLI (`--set`).
     pub config_overrides: Vec<String>,
+    /// Arguments for Typst. Some of them can change which chunks there are.
+    pub typst_args: Vec<String>,
     /// Re-execute chunks even when the preprocessing fingerprint matches.
     pub force: bool,
     /// What this run will render: a file or page template, or a site's output
@@ -110,6 +113,7 @@ pub struct PreprocessPlan {
     query_store_path: PathBuf,
     results_input: String,
     store_input: String,
+    forwarded: Vec<String>,
     setup_config: crate::typst::query::SetupConfig,
     initializers: serde_json::Map<String, serde_json::Value>,
     entry: EntryWriter,
@@ -178,11 +182,10 @@ pub fn refresh_cached_preprocess_output(mut plan: PreprocessPlan) -> Result<Prep
         .cached
         .take()
         .context("the saved results were not checked against this plan")?;
-    let bytes = updated_record(bytes, &plan.chunks)?;
-    let hash = xxh3_64(&bytes);
-    if hash != manifest.record_hash {
+    if let Some((bytes, generation)) = updated_record(&bytes, &plan.chunks)? {
         write_record(&plan.layout, &bytes)?;
-        manifest.record_hash = hash;
+        manifest.record_hash = xxh3_64(&bytes);
+        manifest.generation = generation;
     }
     write_manifest(&plan.layout, &manifest)?;
     write_final_render_wrapper(&mut plan, &manifest.generation)?;
@@ -216,7 +219,8 @@ pub fn export_snapshot(options: PreprocessOptions, target: &Path) -> Result<Vec<
     }
     let snapshot = validated_snapshot(&mut plan, CacheUse::Export)?.context(STALE_EXPORT)?;
     // Never reopen the live notebook. A watcher may already have replaced it.
-    updated_record(snapshot.bytes, &plan.chunks)
+    let updated = updated_record(&snapshot.bytes, &plan.chunks)?;
+    Ok(updated.map_or(snapshot.bytes, |(bytes, _)| bytes))
 }
 
 const STALE_EXPORT: &str =
@@ -309,12 +313,14 @@ fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPl
     ensure_parent(&query_store_path)?;
     write_if_changed(&query_store_path, serde_json::to_vec(&external_store)?)?;
     let store_input = artifact_reference(&layout.root, &query_store_path)?;
+    let forwarded = evaluation_args(&options.typst_args);
     let mut metadata = preprocess_metadata(
         &config.executables.typst,
         &layout,
         &query_input,
         &results_input,
         &store_input,
+        &forwarded,
     )?;
     let initializers = parse_typst_initializers(&metadata.store_initializer_queries)?;
     let store = merge_initial_store(external_store, &initializers, &options.config_overrides)?;
@@ -327,6 +333,7 @@ fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPl
             &query_input,
             &results_input,
             &store_input,
+            &forwarded,
         )?;
         let repeated = parse_typst_initializers(&metadata.store_initializer_queries)?;
         if repeated != initializers {
@@ -407,6 +414,7 @@ fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPl
         query_store_path,
         results_input,
         store_input,
+        forwarded,
         setup_config,
         initializers,
         entry,
@@ -417,14 +425,6 @@ fn prepare_plan(options: PreprocessOptions, export: bool) -> Result<PreprocessPl
         _entries: options.entries,
         lock,
     })
-}
-
-fn completed_generation(
-    fingerprint: u64,
-    store: &serde_json::Map<String, Value>,
-) -> Result<String> {
-    let store_hash = xxh3_64(&serde_json::to_vec(store)?);
-    Ok(format!("{fingerprint:016x}-{store_hash:016x}"))
 }
 
 fn expansion_manifest_path(layout: &LayoutPaths) -> PathBuf {
@@ -518,10 +518,6 @@ fn validated_snapshot(
     if crate::typst::store::validate_store(&manifest.completed_store).is_err() {
         return Ok(None);
     }
-    let expected_generation = completed_generation(plan.fingerprint, &manifest.completed_store)?;
-    if manifest.generation != expected_generation {
-        return Ok(None);
-    }
 
     // Dynamic store expansion (`calepin.store.set()` declarations plus chunks
     // that read or write the store) lets the document's own chunk list depend
@@ -556,6 +552,7 @@ fn validated_snapshot(
             &plan.query_input,
             &plan.results_input,
             &plan.store_input,
+            &plan.forwarded,
         )?;
         let repeated = parse_typst_initializers(&metadata.store_initializer_queries)?;
         if repeated != plan.initializers {
@@ -895,6 +892,7 @@ pub fn execute_preprocess_plan_with_chunk_progress(
                 &plan.query_input,
                 &plan.results_input,
                 &plan.store_input,
+                &plan.forwarded,
             )?;
             let repeated = parse_typst_initializers(&metadata.store_initializer_queries)?;
             if repeated != plan.initializers {
@@ -941,10 +939,17 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         }
     }
 
+    // A stored value can change how an earlier chunk is displayed, so take the
+    // options from the final plan.
     let chunk_results = chunk_results
         .into_iter()
-        .map(|result| {
-            result.context("chunk execution produced no result; this indicates a planner bug")
+        .zip(&plan.chunks)
+        .map(|(result, chunk)| {
+            let mut result = result
+                .context("chunk execution produced no result; this indicates a planner bug")?;
+            result.display_options = chunk.display_options.clone();
+            result.crossref_labels = chunk.crossref_labels.clone();
+            Ok(result)
         })
         .collect::<Result<Vec<_>>>()?;
 
@@ -964,12 +969,10 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         .count();
 
     let completed_store = pool.store().clone();
-    let generation = completed_generation(plan.fingerprint, &completed_store)?;
-    let document = build_results_document_with_store(
+    let (document, generation) = build_results_document_with_store(
         &plan.layout.input_rel,
         chunk_results,
         completed_store.clone(),
-        generation.clone(),
     )?;
     // Publish results before the wrapper. The wrapper carries the same
     // generation and refuses to render against a mismatched results snapshot,
@@ -985,7 +988,12 @@ pub fn execute_preprocess_plan_with_chunk_progress(
     }
     write_expansion_manifest(&plan, &generation, record_hash, &completed_store)?;
     if plan.sync_pages {
-        if let Err(error) = write_page_sync(&plan.executables.typst, &plan.layout, &plan.chunks) {
+        if let Err(error) = write_page_sync(
+            &plan.executables.typst,
+            &plan.layout,
+            &plan.forwarded,
+            &plan.chunks,
+        ) {
             if !plan.quiet {
                 cwarn!("page sync failed: {}", error);
             }
@@ -1393,6 +1401,7 @@ mod tests {
             html_syntax_theme: None,
             asset_dir: None,
             config_overrides: Vec::new(),
+            typst_args: Vec::new(),
             force: false,
             output: None,
             entries: None,
@@ -1432,6 +1441,7 @@ mod tests {
             html_syntax_theme: None,
             asset_dir: None,
             config_overrides: vec!["theme=academic".to_string()],
+            typst_args: Vec::new(),
             force: false,
             output: None,
             entries: None,
@@ -1472,6 +1482,7 @@ mod tests {
             html_syntax_theme: None,
             asset_dir: None,
             config_overrides: Vec::new(),
+            typst_args: Vec::new(),
             force: false,
             output: None,
             entries: None,
@@ -1749,6 +1760,7 @@ mod tests {
             query_store_path: PathBuf::new(),
             results_input: String::new(),
             store_input: String::new(),
+            forwarded: Vec::new(),
             setup_config: crate::typst::query::SetupConfig::default(),
             initializers: serde_json::Map::new(),
             entry: EntryWriter::default(),
@@ -1767,18 +1779,18 @@ mod tests {
         let mut plan = cached_plan(dir.path());
         let path = plan.layout.results_path.clone();
         let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        let generation = completed_generation(plan.fingerprint, &serde_json::Map::new()).unwrap();
-        record["metadata"]["calepin"]["generation"] = serde_json::json!(generation);
         let hash = write_results(&plan.layout, &record).unwrap();
-        write_expansion_manifest(&plan, &generation, hash, &serde_json::Map::new()).unwrap();
+        write_expansion_manifest(&plan, "generation", hash, &serde_json::Map::new()).unwrap();
         let snapshot = validated_snapshot(&mut plan, CacheUse::Export)
             .unwrap()
             .unwrap();
         record["metadata"]["calepin"]["store"] = serde_json::json!({"private":"different build"});
         write_results(&plan.layout, &record).unwrap();
-        let export = updated_record(snapshot.bytes, &plan.chunks).unwrap();
-        assert_eq!(xxh3_64(&export), hash);
-        assert_ne!(export, fs::read(path).unwrap());
+        assert!(updated_record(&snapshot.bytes, &plan.chunks)
+            .unwrap()
+            .is_none());
+        assert_eq!(xxh3_64(&snapshot.bytes), hash);
+        assert_ne!(snapshot.bytes, fs::read(path).unwrap());
     }
 
     /// A theme can place the text anywhere. Its own import of the library must

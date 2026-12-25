@@ -15,6 +15,7 @@ use crate::typst::model::{
     ResultItem, ResultItemName, ResultItemType, DEFAULT_FIG_DEVICE_ASPECT, DEFAULT_FIG_DEVICE_DPI,
     DEFAULT_FIG_DEVICE_WIDTH,
 };
+use crate::typst::preprocess::is_whole_image;
 
 const PRELUDE_FIG_WIDTH: f64 = DEFAULT_FIG_DEVICE_WIDTH;
 const PRELUDE_FIG_HEIGHT: f64 = DEFAULT_FIG_DEVICE_WIDTH * DEFAULT_FIG_DEVICE_ASPECT;
@@ -683,6 +684,14 @@ fn normalize_engine_results(
                     data.retain(|mime, _| !mime.starts_with("image/") && mime != "application/pdf");
                 }
                 let before = data.len();
+                data.retain(|mime, value| is_notebook_value(mime, value));
+                if data.len() < before {
+                    items.push(ResultItem::diagnostic(
+                        DiagnosticLevel::Warning,
+                        "The kernel sent data that a notebook cannot hold.",
+                    ));
+                }
+                let before = data.len();
                 data.retain(|mime, value| is_readable_image(mime, value));
                 if data.len() < before {
                     items.push(ResultItem::diagnostic(
@@ -734,21 +743,38 @@ fn normalize_engine_results(
     Ok(items)
 }
 
+/// Whether nbformat allows this value: only JSON types may hold something other
+/// than text.
+fn is_notebook_value(mime: &str, value: &Value) -> bool {
+    let json = mime
+        .strip_prefix("application/")
+        .is_some_and(|name| name == "json" || name.ends_with("+json"));
+    json || match value {
+        Value::String(_) => true,
+        Value::Array(lines) => lines.iter().all(Value::is_string),
+        _ => false,
+    }
+}
+
 /// False for an image that Typst could not show. Saving one would make every
 /// later render of the document fail.
 fn is_readable_image(mime: &str, value: &Value) -> bool {
-    let encoded = match mime {
-        "image/svg+xml" => false,
-        "image/png" | "image/jpeg" | "application/pdf" => true,
-        _ => return true,
-    };
-    let Some(text) = value.as_str().filter(|text| !text.trim().is_empty()) else {
+    if !matches!(
+        mime,
+        "image/svg+xml" | "image/png" | "image/jpeg" | "application/pdf"
+    ) {
+        return true;
+    }
+    let Some(text) = value.as_str() else {
         return false;
     };
-    !encoded || {
-        let compact: String = text.split_ascii_whitespace().collect();
-        STANDARD.decode(compact).is_ok()
+    if mime == "image/svg+xml" {
+        return is_whole_image(mime, text.as_bytes());
     }
+    let compact: String = text.split_ascii_whitespace().collect();
+    STANDARD
+        .decode(compact)
+        .is_ok_and(|bytes| is_whole_image(mime, &bytes))
 }
 
 fn validate_plot_artifact_format(path: &Path, figure: &FigureSpec, label: &str) -> Result<()> {

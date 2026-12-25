@@ -71,15 +71,24 @@ fn encode_outputs(items: Vec<ResultItem>, metadata: &mut Value) -> Vec<Value> {
 
 #[cfg(test)]
 pub fn build_results_document(input: &Path, chunks: Vec<ChunkResultDocument>) -> Result<Value> {
-    build_results_document_with_store(input, chunks, Map::new(), String::new())
+    Ok(build_results_document_with_store(input, chunks, Map::new())?.0)
 }
 
+/// Name the contents of a record after their hash. An entry file carries the
+/// same name, so that it is never rendered with other results.
+fn stamp_generation(record: &mut Value) -> Result<String> {
+    record["metadata"]["calepin"]["generation"] = Value::Null;
+    let generation = format!("{:016x}", xxh3_64(&serde_json::to_vec(record)?));
+    record["metadata"]["calepin"]["generation"] = Value::from(generation.as_str());
+    Ok(generation)
+}
+
+/// The notebook of these results, and its generation.
 pub fn build_results_document_with_store(
     input: &Path,
     chunks: Vec<ChunkResultDocument>,
     store: Map<String, Value>,
-    generation: String,
-) -> Result<Value> {
+) -> Result<(Value, String)> {
     let mut ids = HashSet::new();
     let mut cells = Vec::with_capacity(chunks.len());
     for chunk in chunks {
@@ -116,12 +125,13 @@ pub fn build_results_document_with_store(
             "schema": RESULT_SCHEMA_VERSION,
             "version": env!("CARGO_PKG_VERSION"),
             "input": slash_path(input),
-            "generation": generation,
+            "generation": null,
             "store": store
         }}
     });
     record["cells"] = Value::Array(cells);
-    Ok(record)
+    let generation = stamp_generation(&mut record)?;
+    Ok((record, generation))
 }
 
 /// Names a listing thumbnail can have, by image type in order of preference.
@@ -131,6 +141,30 @@ const THUMBNAILS: &[(&str, &str)] = &[
     ("image/jpeg", "thumbnail.jpg"),
 ];
 
+/// Remove the figures of a `results.json` written before the notebook format.
+/// They are outdated, and a document could still include one. Other documents
+/// can keep their artifacts in the same directory, so remove only listed files.
+fn remove_old_figures(layout: &LayoutPaths, old: &Value) {
+    let figures = layout.artifact_path("figures");
+    let paths = old["chunks"]
+        .as_object()
+        .into_iter()
+        .flat_map(Map::values)
+        .filter_map(|chunk| chunk["items"].as_array())
+        .flatten()
+        .filter_map(|item| item["data"].as_object())
+        .flat_map(Map::values)
+        .filter_map(|data| data["path"].as_str());
+    for path in paths {
+        let path = layout.root.join(path.trim_start_matches('/'));
+        if path.parent() == Some(figures.as_path()) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    // This fails when something else is in there.
+    let _ = std::fs::remove_dir(figures);
+}
+
 /// Save the first figure a document shows as a small file, so that a listing
 /// does not have to load the results of every page.
 ///
@@ -138,13 +172,12 @@ const THUMBNAILS: &[(&str, &str)] = &[
 /// `results.json`, so name it there too, in the layout those files expect.
 fn write_listing_files(layout: &LayoutPaths, record: &Value) -> Result<()> {
     let listing = layout.artifact_path("results.json");
-    let written_by_old_version = std::fs::read(&listing)
+    let old = std::fs::read(&listing)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .is_some_and(|old| old.get("calepin_version").is_some());
-    if written_by_old_version {
-        // Its figures are outdated, and a document could still include one.
-        let _ = std::fs::remove_dir_all(layout.artifact_path("figures"));
+        .filter(|old| old.get("calepin_version").is_some());
+    if let Some(old) = old {
+        remove_old_figures(layout, &old);
     }
     let image = first_visible_image(record);
     let mut chunks = Map::new();
@@ -238,9 +271,11 @@ pub fn write_record(layout: &LayoutPaths, bytes: &[u8]) -> Result<()> {
 }
 
 /// Apply the chunks' current display options to a verified record.
-pub fn updated_record(bytes: Vec<u8>, chunks: &[ChunkSpec]) -> Result<Vec<u8>> {
+///
+/// Returns the new record and its generation, or `None` when nothing changed.
+pub fn updated_record(bytes: &[u8], chunks: &[ChunkSpec]) -> Result<Option<(Vec<u8>, String)>> {
     let mut document: Value =
-        serde_json::from_slice(&bytes).context("failed to parse cached results")?;
+        serde_json::from_slice(bytes).context("failed to parse cached results")?;
     let cells = document["cells"]
         .as_array_mut()
         .context("missing notebook cells")?;
@@ -272,11 +307,12 @@ pub fn updated_record(bytes: Vec<u8>, chunks: &[ChunkSpec]) -> Result<Vec<u8>> {
         );
     }
     if !changed {
-        return Ok(bytes);
+        return Ok(None);
     }
+    let generation = stamp_generation(&mut document)?;
     let mut updated = serde_json::to_vec(&document)?;
     updated.push(b'\n');
-    Ok(updated)
+    Ok(Some((updated, generation)))
 }
 
 #[cfg(test)]
@@ -318,7 +354,7 @@ mod tests {
         let mut current = chunk(label, "print(42)", ResultsMode::Render);
         current.display_options.echo = false;
         let saved = serde_json::to_vec(&record).unwrap();
-        let bytes = updated_record(saved.clone(), &[current]).unwrap();
+        let (bytes, _) = updated_record(&saved, &[current]).unwrap().unwrap();
         let updated: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(updated["cells"][0]["id"], cell["id"]);
         assert_eq!(updated["cells"][0]["outputs"], cell["outputs"]);
@@ -326,7 +362,7 @@ mod tests {
             updated["cells"][0]["metadata"]["calepin"]["options"]["echo"],
             false
         );
-        assert!(updated_record(saved, &[]).is_err());
+        assert!(updated_record(&saved, &[]).is_err());
     }
 
     #[test]

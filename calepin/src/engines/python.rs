@@ -43,6 +43,11 @@ use crate::utils::tools;
 const PYTHON_BOOTSTRAP: &str = r#"
 import sys, io, os, json, tempfile, traceback
 
+# Calepin writes and reads UTF-8. Python would use the code page on Windows, and
+# would run different text than the document shows.
+sys.stdin.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+
 # Force non-interactive matplotlib backend before any user code can import it.
 # The env var is checked by matplotlib on first import -- no import needed here.
 os.environ["MPLBACKEND"] = "Agg"

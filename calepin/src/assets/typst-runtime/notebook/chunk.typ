@@ -9,6 +9,12 @@
 #import "render.typ": _render-results, _results-hidden
 
 
+// Engines whose chunks do not depend on each other.
+#let _stateless-engines = ("mermaid", "tikz", "dot", "d2")
+
+// Engines with a chunk, before this place, that differs from the saved results.
+#let _changed-engines = state("calepin-changed-engines", ())
+
 #let _chunk-spec(body, engine, label, crossref-labels, options) = {
   let out = (
     body: body,
@@ -355,6 +361,7 @@
       // computed yet. Under Calepin the results are fresh (compile) or about to
       // be refreshed (watch), so the check applies only to plain previews.
       let stale = false
+      let changed = chunk == none
       if chunk != none {
         // Typst ends a fence's language tag at a dot, so in a plain preview
         // ```julia-1.2 arrives as engine `julia-1` with `.2` as the first code
@@ -369,7 +376,29 @@
           }
         }
         let stored-source = chunk.at("source", default: "")
-        stale = not _is-managed() and (stored-source != code or stored-engine != current-engine)
+        let differs = stored-source != code or stored-engine != current-engine
+        // In Typst's first layout pass every automatic label has the number 1,
+        // so a difference means nothing yet. Acting on it would lay out each
+        // chunk twice and use up the passes that Typst allows.
+        let numbered() = not generated-label or auto-label-state.final() > 1
+        if not _is-managed() {
+          stale = differs
+          changed = differs and chunk.at("status", default: "") != "skipped" and numbered()
+        } else if differs and stored-source != "" and numbered() {
+          // Always show the code that ran, even if this document builds the
+          // chunk differently now.
+          code = stored-source
+        }
+      }
+      // Python and R remember what earlier chunks did. Someone who edits a
+      // document that is shared with its results may never run it again, so
+      // hide the results that a changed chunk could affect. A project preview
+      // keeps them, because Calepin is about to replace them.
+      if runtime-config.at("shared", default: false) and engine not in _stateless-engines {
+        if changed and not options.at("inline-output") {
+          label-step += _changed-engines.update(engines => engines + (engine,))
+        }
+        stale = stale or engine in _changed-engines.get()
       }
       if stale {
         chunk = none

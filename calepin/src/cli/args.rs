@@ -203,6 +203,10 @@ pub struct ExportArgs {
     pub force: bool,
     #[command(flatten)]
     pub common: CommonArgs,
+
+    /// Typst arguments the document was compiled with, after `--`
+    #[arg(last = true, allow_hyphen_values = true)]
+    pub typst_args: Vec<String>,
 }
 
 #[derive(clap::Args, Debug, Clone)]

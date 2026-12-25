@@ -140,11 +140,14 @@ Options:
 ```text
 Export a current notebook, including hidden outputs and store values, without running code
 
-Usage: calepin export [OPTIONS] <INPUT>
+Usage: calepin export [OPTIONS] <INPUT> [-- <TYPST_ARGS>...]
 
 Arguments:
   <INPUT>
           Input .typ document previously compiled by Calepin
+
+  [TYPST_ARGS]...
+          Typst arguments the document was compiled with, after `--`
 
 Options:
   -o, --output <OUTPUT>

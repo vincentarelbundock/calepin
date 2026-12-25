@@ -69,7 +69,7 @@ Write [nbformat 4.5](https://nbformat.readthedocs.io/en/latest/format_descriptio
 
 | Location | Contents |
 |---|---|
-| `metadata.calepin` | Extension schema 1, CLI version, root-relative input, generation token and completed store |
+| `metadata.calepin` | Extension schema 1, CLI version, root-relative input, generation (a hash of the record) and completed store |
 | `cells` | One code cell per resolved chunk in order, including skipped and unavailable chunks |
 | `cell.id` | `cp-` and the first 32 lowercase hex digits of SHA-256 of the UTF-8 label. Duplicate IDs fail publication. |
 | `cell.source` | Canonical executable source |

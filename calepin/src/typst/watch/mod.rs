@@ -137,6 +137,7 @@ fn preprocess_options(
         html_syntax_theme: None,
         asset_dir: None,
         config_overrides: args.common.sets.clone(),
+        typst_args: args.typst_args.clone(),
         force: false,
         output,
         entries: Some(Arc::clone(entries)),

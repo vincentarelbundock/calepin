@@ -115,6 +115,9 @@ fn images_in_code(code: &str) -> Option<Vec<&str>> {
     let mut paths = Vec::new();
     for (dot, _) in code.match_indices('.') {
         let rest = &code[dot + 1..];
+        if ends_a_partial_name(&code[..dot], rest) {
+            return None;
+        }
         let end = rest
             .find(|ch: char| !ch.is_alphanumeric() && ch != '_')
             .unwrap_or(rest.len());
@@ -133,6 +136,19 @@ fn images_in_code(code: &str) -> Option<Vec<&str>> {
         paths.push(path);
     }
     Some(paths)
+}
+
+/// Whether this dot is the end of a string such as `"plot."` or is followed by
+/// an inserted value, as in `f"plot.{kind}"`. The code then picks the extension.
+/// A sentence can also end in a dot, but it has spaces.
+fn ends_a_partial_name(before: &str, after: &str) -> bool {
+    let Some(start) = before.rfind(['\'', '"', '`']) else {
+        return false;
+    };
+    let name = &before[start + 1..];
+    after.starts_with(['\'', '"', '`', '{', '%', '$'])
+        && !name.is_empty()
+        && !name.contains(char::is_whitespace)
 }
 
 /// `output` is a file, a directory, or a page template such as `page-{p}.png`.
@@ -421,6 +437,23 @@ fn dimensions(path: &Path, bytes: &[u8]) -> Option<(u32, u32)> {
         Some("webp") => webp_dimensions(bytes),
         Some("svg") => svg_dimensions(bytes),
         _ => None,
+    }
+}
+
+/// Whether these bytes start and end like an image of this type.
+pub(crate) fn is_whole_image(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "image/png" => {
+            png_dimensions(bytes).is_some()
+                && bytes.windows(4).rev().any(|window| window == b"IEND")
+        }
+        "image/jpeg" => jpeg_dimensions(bytes).is_some(),
+        "application/pdf" => bytes.starts_with(b"%PDF-"),
+        "image/svg+xml" => {
+            let text = String::from_utf8_lossy(bytes);
+            text.contains("<svg") && text.trim_end().ends_with('>')
+        }
+        _ => true,
     }
 }
 

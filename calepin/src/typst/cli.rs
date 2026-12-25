@@ -10,12 +10,14 @@ use crate::cli::{
 };
 use crate::html::SiteContextInput;
 use crate::typst::compile::{
-    compile_with_typst, rendered_images, resolve_output_format, CompileOptions, OutputFormat,
+    compile_with_typst, rendered_images, resolve_output_format, validate_forwarded_typst_args,
+    CompileOptions, OutputFormat,
 };
 use crate::typst::preprocess::{preprocess_cached, PreprocessOptions};
 use crate::typst::runtime::publish_active_binding;
 use crate::typst::script::extract_scripts;
 use crate::typst::session::PrivateEntries;
+use crate::typst::source_rewrite::uses_store_set;
 
 const NEW_FILE_TEMPLATE: &str = include_str!("../assets/scaffolds/notebook/notebook.typ");
 
@@ -368,6 +370,7 @@ fn single_document(
         html_syntax_theme: None,
         asset_dir: None,
         config_overrides: common.sets,
+        typst_args: Vec::new(),
         force,
         output: None,
         entries: None,
@@ -386,10 +389,13 @@ pub fn handle_export(args: crate::cli::ExportArgs) -> Result<()> {
             && target.extension().is_some_and(|v| v == "ipynb"),
         "export expects a .typ input and an .ipynb output"
     );
+    validate_forwarded_typst_args(&args.typst_args, None)?;
+    let sets_values = uses_store_set(&fs::read_to_string(&args.input).unwrap_or_default());
     let keep = args.common.keep_intermediates;
     let options = PreprocessOptions {
         entries: Some(PrivateEntries::create(&args.input, keep)?),
         lock: false,
+        typst_args: args.typst_args,
         ..single_document(args.input, args.common, false)
     };
     let bytes = super::preprocess::export_snapshot(options, &target)?;
@@ -412,6 +418,11 @@ pub fn handle_export(args: crate::cli::ExportArgs) -> Result<()> {
                 target.display()
             )
         })?;
+    }
+    if !is_quiet() && sets_values {
+        eprintln!(
+            "note: the document calls `calepin.store.set`, which works only with Calepin because `set` is a Typst keyword. Write `calepin.store.set_` to also compile it with plain Typst."
+        );
     }
     let (cells, stored) = super::results::hidden_content(&bytes)?;
     if !is_quiet() && (cells > 0 || stored > 0) {
@@ -459,6 +470,7 @@ pub fn handle_compile(args: CompileArgs) -> Result<()> {
     )?;
     let output = preprocess_cached(PreprocessOptions {
         output: rendered,
+        typst_args: args.typst_args.clone(),
         ..single_document(args.input, args.common, args.force)
     })?;
     let panic_guard =

@@ -4,7 +4,7 @@
 
 - The first compile after upgrading reruns your code and saves results and figures in a single Jupyter notebook.
 - `calepin compile` and `calepin watch` can use less memory for large outputs, especially hidden results and multiline text.
-- Compiling is faster, especially for short documents.
+- Compiling is faster, especially for short documents that use no packages.
 - Websites with `search = "pagefind"` build much faster after an edit when their pages hold large images, and search downloads less data. The search index no longer includes the data of embedded images.
 - The sample photo in new websites is ten times smaller. In a new site with the `academic` theme, the blog page goes from 4.2 MB to 0.5 MB.
 - Overlapping builds of the same document or website now wait for each other. You can still compile or export a document while `calepin watch` is running.
@@ -15,7 +15,12 @@
 - An empty `layouts/pdf.typ` in a theme now shows the document as it is, as documented. It used to give a blank page.
 - `calepin health` no longer checks links and images in comments.
 - Keep Jupyter display updates in the same chunk as the original display.
-- A Jupyter kernel that crashes while running a chunk now gives an error. Calepin used to wait forever.
+- A Jupyter kernel that crashes while running a chunk now gives an error, even if the chunk allows errors. Calepin used to wait forever.
+- Python chunks with accents or other special characters now run correctly on Windows. `len("café")` could give 5.
+- Values given with `-- --input name=value` now reach the code of a chunk. The document could show other code than the code that ran.
+- A chunk whose display options depend on its own stored value is now displayed correctly by the first compile.
+- Editing an image now reruns a chunk that puts the name of the image together, such as `"plot." + ext`.
+- Builds of one document with different `asset-dir` settings can run at the same time.
 - Use `calepin export` to share saved results (it tells you when the notebook contains hidden code, hidden results or stored values) and `calepin.notebook` to read them in another document.
 - A document can show its saved results with plain Typst, without Calepin, Python or R. Run `calepin export`, then write `calepin.document.with(results: path("paper.ipynb"))`.
 - Read saved Jupyter and Calepin outputs in Typst without running the code.

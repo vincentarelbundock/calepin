@@ -280,18 +280,17 @@ theme = "calepin"
 
     let runtime = root.join("_runtime/calepin.typ");
     // Entry files carrying the page body live beside the page itself.
-    let wrapper = root.join(".calepin-entry.index.wrapper.typ");
+    let entries = crate::typst::paths::find_entry_files(root).unwrap();
+    let wrapper = entries
+        .iter()
+        .find(|path| path.to_string_lossy().ends_with(".wrapper.typ"))
+        .expect("render wrapper should be generated");
 
     assert_eq!(result.asset_dir, PathBuf::from("_runtime"));
     assert!(
         runtime.exists(),
         "runtime should be written to asset-dir: {}",
         runtime.display()
-    );
-    assert!(
-        wrapper.exists(),
-        "render wrapper should be generated: {}",
-        wrapper.display()
     );
 
     let wrapper_source = std::fs::read_to_string(wrapper).unwrap();

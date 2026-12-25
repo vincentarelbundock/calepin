@@ -96,7 +96,7 @@
 // Calepin the results of the current build always win.
 #let _document(config, results: none, body) = {
   if results != none and not target._is-managed() {
-    runtimeconfig._document-config.update((results: results))
+    runtimeconfig._document-config.update((results: results, shared: true))
   }
   show ref: _subfigure-ref
   show: _running-fences.with(config)
@@ -144,7 +144,6 @@
     chunk: (..args) => chunks._chunk(config, ..args),
     inline: (engine, body, ..args) => chunks._inline(config, engine, body, ..args),
     results: (..args) => chunks._results(config, ..args),
-    store: storemod,
     elements: elementmod._bind(config),
     _resolve-asset-href: (path) => assets._resolve-asset-href(path, config: config),
     _resolve-asset-path: (path) => assets._resolve-asset-path(path, config: config),

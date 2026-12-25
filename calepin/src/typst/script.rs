@@ -76,6 +76,7 @@ pub fn extract_scripts(args: CompileArgs) -> Result<()> {
         html_syntax_theme: None,
         asset_dir: None,
         config_overrides: args.common.sets,
+        typst_args: Vec::new(),
         force: args.force,
         output: None,
         entries: Some(entries),
