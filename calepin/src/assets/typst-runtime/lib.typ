@@ -10,7 +10,8 @@
 #import "core/target.typ" as target
 #import "core/store.typ" as storemod
 #import "notebook/chunk-support.typ" as chunksupport
-#import "notebook/chrome.typ" as chrome-rules
+// Documents set the size of code with `calepin.chrome._calepin-body-size`.
+#import "notebook/chrome.typ" as chrome
 #import "notebook/code.typ" as code
 #import "notebook/defaults.typ" as defaults
 #import "notebook/render.typ" as render
@@ -106,6 +107,8 @@
 
 #let document(results: none, body) = _document(none, results: results, body)
 
+#let _default-chunk-chrome = chrome._default-chunk-chrome
+
 // Calepin applies this to every document it compiles. `chrome` is off for the
 // `typst` theme, which leaves the look of chunks to the document.
 #let _entry(chrome: true, generation: none, body) = {
@@ -131,7 +134,7 @@
     it
   }
   show: _running-fences.with(none)
-  if chrome { chrome-rules._default-chunk-chrome(body) } else { body }
+  if chrome { _default-chunk-chrome(body) } else { body }
 }
 
 // `target()` tells a document which format it is compiled to.
@@ -160,6 +163,5 @@
 #let _call-defaults = defaults._call-defaults
 #let _resolve-options = options._resolve-options
 #let _html-themed-raw-block = code._html-themed-raw-block
-#let _default-chunk-chrome = chrome-rules._default-chunk-chrome
 #let _resolve-asset-href = assets._resolve-asset-href
 #let _resolve-asset-path = assets._resolve-asset-path

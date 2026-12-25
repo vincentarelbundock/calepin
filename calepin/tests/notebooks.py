@@ -588,6 +588,33 @@ print()
         html = (self.root / "paper.html").read_text()
         self.assertEqual(html.count('class="cell-output cell-output-stdout"'), 4)
 
+    def test_existing_documents_can_set_the_size_of_code(self):
+        # Not documented, but slides use it.
+        source = """#import "/.calepin/calepin.typ" as calepin
+#calepin.chrome._calepin-body-size.update(SIZE)
+```python
+print("output")
+```
+"""
+        sizes = []
+        for size in ["10pt", "30pt"]:
+            (self.root / "paper.typ").write_text(source.replace("SIZE", size))
+            self.command(CLI, "compile", "paper.typ")
+            boxes = self.command("pdftotext", "-bbox", "paper.pdf", "-")
+            box = re.search(r'yMin="([\d.]+)".*yMax="([\d.]+)">output<', boxes)
+            sizes.append(float(box[2]) - float(box[1]))
+        self.assertAlmostEqual(sizes[1] / sizes[0], 3, places=1)
+
+    @unittest.skipUnless(shutil.which("Rscript"), "Rscript")
+    def test_a_space_at_the_end_of_a_line_keeps_output_below_its_statement(self):
+        (self.root / "paper.typ").write_text(
+            "```r\nfirst = 41\nfirst + 1 \n\nfirst + 2\n```\n"
+        )
+        self.command(CLI, "compile", "paper.typ")
+        text = self.command("pdftotext", "-layout", "paper.pdf", "-")
+        order = [text.index(part) for part in ("+ 1", "[1] 42", "+ 2", "[1] 43")]
+        self.assertEqual(order, sorted(order))
+
     def test_blank_print_keeps_echo_together(self):
         (
             self.root / "paper.typ"

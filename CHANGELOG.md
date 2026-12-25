@@ -17,6 +17,7 @@
 - Keep Jupyter display updates in the same chunk as the original display.
 - A Jupyter kernel that crashes while running a chunk now gives an error, even if the chunk allows errors. Calepin used to wait forever.
 - Python chunks with accents or other special characters now run correctly on Windows. `len("café")` could give 5.
+- R output now appears below its statement when a line of the chunk ends with a space. All the output used to move below the code.
 - Values given with `-- --input name=value` now reach the code of a chunk. The document could show other code than the code that ran.
 - A chunk whose display options depend on its own stored value is now displayed correctly by the first compile.
 - Editing an image now reruns a chunk that puts the name of the image together, such as `"plot." + ext`.
