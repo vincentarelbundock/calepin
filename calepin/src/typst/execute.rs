@@ -154,10 +154,12 @@ impl EnginePool {
         } else {
             let mut ctx = match self.context_for(engine.clone()) {
                 Ok(ctx) => ctx,
-                Err(err) if is_unavailable_engine_error(&err) => {
-                    return Ok(vec![EngineResult::Unavailable(err.to_string())]);
+                Err(err) => {
+                    return match missing_tool(&err) {
+                        Some(reason) => Ok(vec![EngineResult::Unavailable(reason)]),
+                        None => Err(anyhow!("{}: {err}", execution_context(chunk))),
+                    }
                 }
-                Err(err) => return Err(anyhow!("{}: {err}", execution_context(chunk))),
             };
             engines::execute_chunk(
                 source,
@@ -374,7 +376,7 @@ fn unavailable_reason(results: &[EngineResult]) -> Option<&str> {
 ///
 /// A fence may pin a version (`julia-1`, `julia-1.11`), so the kernel name is
 /// compared on the part before the first `-`.
-fn is_documented_engine(engine: &EngineName) -> bool {
+pub(crate) fn is_documented_engine(engine: &EngineName) -> bool {
     match engine {
         EngineName::R | EngineName::Python | EngineName::Diagram(_) => true,
         EngineName::Jupyter(kernel) => {
@@ -404,9 +406,8 @@ fn unavailable_chunk_result_document(chunk: &ChunkSpec) -> ChunkResultDocument {
     // is not a chunk at all (issue #108).
     //
     // The gap this leaves is deliberate: a ```ruby fence on a machine that lost
-    // its kernel is indistinguishable from prose without probing
-    // `jupyter kernelspec list` on every build, which is not a cost worth
-    // paying here.
+    // its kernel is indistinguishable from prose. Once a kernel appears, the
+    // document runs again (see `preprocess/missing_tools.rs`).
     let status = if is_documented_engine(&chunk.engine) {
         ChunkStatus::Skipped
     } else {
@@ -423,9 +424,9 @@ fn unavailable_chunk_result_document(chunk: &ChunkSpec) -> ChunkResultDocument {
     }
 }
 
-fn is_unavailable_engine_error(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        let message = cause.to_string();
+/// The part of an error that says that a tool of the engine is not installed.
+fn missing_tool(error: &anyhow::Error) -> Option<String> {
+    error.chain().map(ToString::to_string).find(|message| {
         message.contains("executable not found")
             || message.contains("not found on PATH")
             || message.contains("jupyter_client Python package not found")

@@ -11,7 +11,7 @@ pub fn validate_executable(
     action: &str,
     tool: Option<&Tool>,
 ) -> anyhow::Result<()> {
-    if executable_exists(program) {
+    if find_executable(program).is_some() {
         Ok(())
     } else {
         Err(missing_executable_error(program, action, tool))
@@ -113,17 +113,14 @@ fn looks_like_windows_python_store_alias(output: &str) -> bool {
         && output.contains("App execution aliases")
 }
 
-fn executable_exists(program: &Path) -> bool {
+/// The file that running this program would start.
+pub(crate) fn find_executable(program: &Path) -> Option<PathBuf> {
     if is_path_like(program) {
-        return is_executable_file(program);
+        return is_executable_file(program).then(|| program.to_path_buf());
     }
-    std::env::var_os("PATH")
-        .map(|path| {
-            std::env::split_paths(&path).any(|dir| {
-                path_candidates(&dir, program).any(|candidate| is_executable_file(&candidate))
-            })
-        })
-        .unwrap_or(false)
+    std::env::split_paths(&std::env::var_os("PATH")?).find_map(|dir| {
+        path_candidates(&dir, program).find(|candidate| is_executable_file(candidate))
+    })
 }
 
 fn path_candidates<'a>(dir: &'a Path, program: &'a Path) -> impl Iterator<Item = PathBuf> + 'a {

@@ -720,6 +720,63 @@ print("d", end="")"""
             )
             self.assertEqual((self.root / "paper.ipynb").exists(), not enabled)
 
+    def install_kernel(self, name):
+        kernel = self.root / "jupyter/kernels" / name
+        kernel.mkdir(parents=True)
+        command = [sys.executable, "-m", "ipykernel_launcher", "-f"]
+        spec = {
+            "argv": [*command, "{connection_file}"],
+            "display_name": "Test recovery",
+            "language": "python",
+        }
+        (kernel / "kernel.json").write_text(json.dumps(spec))
+
+    def test_missing_tools_are_noticed_once_installed(self):
+        (self.root / "calepin.toml").write_text(
+            'title = "Site"\n[executables]\npython = "bin/python"\n'
+        )
+        code = """#import "/.calepin/calepin.typ" as calepin
+#calepin.setup(echo: false)
+```python
+_ = open("runs", "a").write("x")
+print("ran")
+```
+```recovery
+print("kernel", "ran")
+```
+"""
+        # The site is in a folder of its own, away from what is built here.
+        (self.root / "pages").mkdir()
+        (self.root / "pages/index.typ").write_text(code)
+        (self.root / "paper.typ").write_text(code)
+        site = [CLI, "compile", "pages", "out", "--config", "calepin.toml"]
+        page = [CLI, "compile", "paper.typ", "--config", "calepin.toml"]
+        for warning in ["executable not found", "no results for `chunk-1`"]:
+            self.command(*page)
+            self.assertIn(warning, self.stderr)
+            self.assertNotIn("ran", self.words())
+        self.command(*site)
+
+        python = self.root / "bin/python"
+        python.parent.mkdir()
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        python.chmod(0o755)
+        # The fence without a kernel does not make the code run every time.
+        for _ in range(2):
+            self.command(*page)
+            self.assertEqual(self.words().count("ran"), 1)
+            self.assertNotIn("no results", self.stderr)
+            self.assertEqual((self.root / "runs").read_text(), "x")
+        self.command(*site)
+        self.assertIn("<code>ran", (self.root / "out/index.html").read_text())
+
+        self.install_kernel("recovery-1.2")
+        self.command(CLI, "export", "paper.typ", *page[3:], error="stale")
+        for _ in range(2):
+            self.command(*page)
+            self.assertIn("kernel ran", " ".join(self.words()))
+            self.assertEqual((self.root / "runs").read_text(), "xx")
+
     def test_strict_compile_retries_newly_installed_kernel(self):
         (
             self.root / "paper.typ"
@@ -730,23 +787,7 @@ print(42)
 """)
         self.command(CLI, "compile", "paper.typ")
         self.command(CLI, "export", "paper.typ", "--strict", error="did not run")
-        kernel = self.root / "jupyter/kernels/calepinrecovery"
-        kernel.mkdir(parents=True)
-        (kernel / "kernel.json").write_text(
-            json.dumps(
-                {
-                    "argv": [
-                        sys.executable,
-                        "-m",
-                        "ipykernel_launcher",
-                        "-f",
-                        "{connection_file}",
-                    ],
-                    "display_name": "Test recovery",
-                    "language": "python",
-                }
-            )
-        )
+        self.install_kernel("calepinrecovery")
         self.command(CLI, "compile", "paper.typ", "--strict")
         self.command(CLI, "export", "paper.typ", "--strict")
         output = json.loads((self.root / "paper.ipynb").read_bytes())["cells"][0][

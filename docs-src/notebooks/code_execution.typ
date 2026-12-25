@@ -29,6 +29,8 @@ templates and extension rules.
 
 _Calepin_ saves results and reuses them until something they depend on changes: the code or options of a chunk, a stored value, or an image that a chunk reads. It then runs every chunk of the document again. Editing text or display options does not run code.
 
+If a tool such as Python or a Jupyter kernel is missing, _Calepin_ prints a warning and leaves the result out. It runs the document again after you install the tool.
+
 _Calepin_ does not notice changes in other files, such as a CSV that a chunk reads. Run `calepin compile paper.typ --force` after you change one.
 
 = Sharing saved outputs

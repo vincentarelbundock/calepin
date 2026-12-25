@@ -20,6 +20,7 @@
 - Values given with `-- --input name=value` now reach the code of a chunk. The document could show other code than the code that ran.
 - A chunk whose display options depend on its own stored value is now displayed correctly by the first compile.
 - Editing an image now reruns a chunk that puts the name of the image together, such as `"plot." + ext`.
+- After you install a missing tool, such as Python or a Jupyter kernel, the next compile now runs the chunks that needed it. They used to stay empty without a warning until you used `--force`.
 - Builds of one document with different `asset-dir` settings can run at the same time.
 - Use `calepin export` to share saved results (it tells you when the notebook contains hidden code, hidden results or stored values) and `calepin.notebook` to read them in another document.
 - A document can show its saved results with plain Typst, without Calepin, Python or R. Run `calepin export`, then write `calepin.document.with(results: path("paper.ipynb"))`. Results that may be outdated because code changed are replaced by a notice.

@@ -1,5 +1,6 @@
 mod fingerprint;
 mod image_meta;
+mod missing_tools;
 mod staging;
 
 use anyhow::{anyhow, Context, Result};
@@ -14,7 +15,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use crate::config::{CalepinConfig, ExecutablePaths};
 use crate::typst::compile::evaluation_args;
-use crate::typst::execute::{EnginePool, ExecutionConfig};
+use crate::typst::execute::{is_documented_engine, EnginePool, ExecutionConfig};
 use crate::typst::introspect::preprocess_metadata;
 use crate::typst::io::{ensure_parent, write_if_changed};
 use crate::typst::model::{ChunkResultDocument, ChunkSpec, ChunkStatus, EngineName, LayoutPaths};
@@ -36,10 +37,11 @@ use crate::utils::progress::Progress;
 
 const PAGE_META_FILE: &str = "page-meta.json";
 const EXPANSION_MANIFEST_FILE: &str = "expansion.json";
-const EXPANSION_MANIFEST_SCHEMA: u8 = 3;
+const EXPANSION_MANIFEST_SCHEMA: u8 = 4;
 
 use fingerprint::{preprocess_fingerprint, ExecutionFingerprintInputs};
 use image_meta::{drop_outputs, execution_images, write_image_meta, ImageMetaDocument};
+use missing_tools::{missing_tools, tool_appeared, MissingTools};
 use staging::EntryWriter;
 
 pub(crate) use image_meta::{image_meta_relative_path, is_whole_image};
@@ -141,6 +143,8 @@ struct ExpansionManifest {
     completed_store: serde_json::Map<String, Value>,
     stabilized_chunks: Vec<ChunkSpec>,
     writers: BTreeMap<String, String>,
+    /// Engines that did not run because a tool was missing.
+    missing: MissingTools,
 }
 
 pub fn preprocess_cached(options: PreprocessOptions) -> Result<PreprocessOutput> {
@@ -188,6 +192,7 @@ pub fn refresh_cached_preprocess_output(mut plan: PreprocessPlan) -> Result<Prep
         manifest.generation = generation;
     }
     write_manifest(&plan.layout, &manifest)?;
+    warn_about_missing_tools(&plan.chunks, &manifest.missing);
     write_final_render_wrapper(&mut plan, &manifest.generation)?;
     let _ = fs::remove_file(&plan.query_store_path);
     write_notebook_binding(&plan.layout)?;
@@ -221,6 +226,25 @@ pub fn export_snapshot(options: PreprocessOptions, target: &Path) -> Result<Vec<
     // Never reopen the live notebook. A watcher may already have replaced it.
     let updated = updated_record(&snapshot.bytes, &plan.chunks)?;
     Ok(updated.map_or(snapshot.bytes, |(bytes, _)| bytes))
+}
+
+/// The first build gave the reason. Without a reminder, the next ones would look
+/// complete. A language that Calepin does not document is usually only shown.
+fn warn_about_missing_tools(chunks: &[ChunkSpec], missing: &MissingTools) {
+    for engine in missing.keys() {
+        if !is_documented_engine(&EngineName::from_name(engine)) {
+            continue;
+        }
+        let labels: Vec<String> = chunks
+            .iter()
+            .filter(|chunk| chunk.exec_options.eval && chunk.engine.as_str() == engine)
+            .map(|chunk| format!("`{}`", chunk.label))
+            .collect();
+        cwarn!(
+            "no results for {} because a tool of engine `{engine}` is missing. After you install it, use `--force` if this warning stays.",
+            labels.join(", ")
+        );
+    }
 }
 
 const STALE_EXPORT: &str =
@@ -436,6 +460,7 @@ fn write_expansion_manifest(
     generation: &str,
     record_hash: u64,
     completed_store: &serde_json::Map<String, Value>,
+    missing: MissingTools,
 ) -> Result<()> {
     let saved = read_expansion_manifest(&plan.layout);
     let outputs = known_outputs(plan, saved.map(|saved| saved.outputs).unwrap_or_default());
@@ -450,6 +475,7 @@ fn write_expansion_manifest(
         completed_store: completed_store.clone(),
         stabilized_chunks: plan.chunks.clone(),
         writers: writer_provenance(&plan.chunks),
+        missing,
     };
     write_manifest(&plan.layout, &manifest)
 }
@@ -513,6 +539,9 @@ fn validated_snapshot(
         return Ok(None);
     };
     if manifest.schema != EXPANSION_MANIFEST_SCHEMA || manifest.fingerprint != plan.fingerprint {
+        return Ok(None);
+    }
+    if tool_appeared(&manifest.missing, &plan.executables) {
         return Ok(None);
     }
     if crate::typst::store::validate_store(&manifest.completed_store).is_err() {
@@ -612,23 +641,17 @@ fn validated_snapshot(
         restore_initial_query_state(plan)?;
         return Ok(None);
     };
-    if crate::cli::is_strict() {
-        let record: Value = serde_json::from_slice(&bytes)?;
-        for (index, chunk) in parsed_chunks.iter().enumerate() {
-            let status = &record["cells"][index]["metadata"]["calepin"]["status"];
-            if status == "unavailable" || (status == "skipped" && chunk.exec_options.eval) {
-                // An engine may have been installed since the previous build.
-                if matches!(usage, CacheUse::Compile) {
-                    restore_initial_query_state(plan)?;
-                    return Ok(None);
-                }
-                anyhow::bail!(
-                    "chunk `{}` using engine `{}` did not run in the cached notebook",
-                    chunk.label,
-                    chunk.engine
-                );
-            }
+    if crate::cli::is_strict() && !manifest.missing.is_empty() {
+        // Running the code again gives the error with its reason.
+        if matches!(usage, CacheUse::Compile) {
+            restore_initial_query_state(plan)?;
+            return Ok(None);
         }
+        let engines: Vec<&str> = manifest.missing.keys().map(String::as_str).collect();
+        anyhow::bail!(
+            "chunks did not run because a tool was missing, for engine `{}`",
+            engines.join("`, `")
+        );
     }
     plan.chunks = parsed_chunks;
     plan.store = Value::Object(manifest.completed_store.clone());
@@ -968,6 +991,7 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         })
         .count();
 
+    let missing = missing_tools(&plan.chunks, &chunk_results, &plan.executables);
     let completed_store = pool.store().clone();
     let (document, generation) = build_results_document_with_store(
         &plan.layout.input_rel,
@@ -986,7 +1010,7 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         // The chunks may have written images.
         plan.image_meta = write_image_meta(&plan.layout)?;
     }
-    write_expansion_manifest(&plan, &generation, record_hash, &completed_store)?;
+    write_expansion_manifest(&plan, &generation, record_hash, &completed_store, missing)?;
     if plan.sync_pages {
         if let Err(error) = write_page_sync(
             &plan.executables.typst,
@@ -1780,7 +1804,14 @@ mod tests {
         let path = plan.layout.results_path.clone();
         let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let hash = write_results(&plan.layout, &record).unwrap();
-        write_expansion_manifest(&plan, "generation", hash, &serde_json::Map::new()).unwrap();
+        write_expansion_manifest(
+            &plan,
+            "generation",
+            hash,
+            &serde_json::Map::new(),
+            MissingTools::new(),
+        )
+        .unwrap();
         let snapshot = validated_snapshot(&mut plan, CacheUse::Export)
             .unwrap()
             .unwrap();
