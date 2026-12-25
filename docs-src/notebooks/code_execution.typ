@@ -36,8 +36,21 @@ The notebook includes embedded figures, hidden code and stored values.
 Review it before sharing. It omits the surrounding prose. If your document
 uses several languages, a single Jupyter kernel cannot rerun them all.
 
-Another Calepin document can reuse the saved outputs without installing
-the original engines.
+The document itself can show these results on a computer without Calepin,
+Python or R, or in the Typst web app. Import the package and name the notebook:
+
+```typ
+#import "@preview/calepin:0.2.0" as calepin
+#show: calepin.document.with(results: path("paper.ipynb"))
+```
+
+`typst compile paper.typ` then shows the same figures, tables and numbers.
+`calepin compile` ignores the saved notebook and uses its own results. After
+you change the code of a chunk, its output is hidden until you compile and
+export again. To read a stored value in such a document, write
+`#context calepin.store.get("name")`.
+
+Another Calepin document can also reuse the saved outputs.
 
 ```typ
 #let book = calepin.notebook.open(path("paper.ipynb"))

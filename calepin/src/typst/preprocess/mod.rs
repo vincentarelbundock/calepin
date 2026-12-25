@@ -1799,7 +1799,7 @@ mod tests {
         let entry = writer
             .write_query(
                 &layout,
-                &crate::theme::ThemeSelection::Dir(theme),
+                &crate::theme::ThemeSelection::Dir(theme.clone()),
                 &Value::Null,
             )
             .unwrap();
@@ -1808,6 +1808,12 @@ mod tests {
         assert_eq!(contents.matches("The text.").count(), 1, "{contents}");
         assert!(contents.contains("[#emph[Appendix]]"), "{contents}");
         assert!(!contents.contains("/.calepin/calepin.typ"), "{contents}");
+
+        std::fs::write(theme.join("layouts/pdf.typ"), "\n").unwrap();
+        let theme = crate::theme::ThemeSelection::Dir(theme);
+        let entry = writer.write_query(&layout, &theme, &Value::Null).unwrap();
+        let contents = std::fs::read_to_string(dir.path().join(entry)).unwrap();
+        assert!(contents.contains("The text."), "{contents}");
     }
 
     #[test]

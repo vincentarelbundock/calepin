@@ -82,6 +82,8 @@ impl EntryWriter {
         let themed = notebook_source(theme, &context)?;
         let chrome = themed.is_some();
         let text = match themed {
+            // An empty layout adds nothing around the document.
+            Some(theme) if theme.source.trim().is_empty() => context.body,
             Some(theme) => adapt_theme(&theme.source, &self.library),
             None => context.body,
         };

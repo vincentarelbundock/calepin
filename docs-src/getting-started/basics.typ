@@ -33,7 +33,7 @@ This is regular Typst prose. The expression #math.equation(alt: "pi r squared", 
 
 During compilation, _Calepin_ creates a regenerable `.calepin` directory beside the document. The generic import above loads the generated Typst runtime and stored results from that directory.
 
-Use this generated import rather than the `calepin` placeholder package on Typst Universe.
+You can also write `#import "@preview/calepin:0.2.0" as calepin`. `calepin compile` treats both imports the same way. With the package, the document also compiles on a computer without Calepin, as explained in #link("../notebooks/code_execution.html#sharing-saved-outputs")[Sharing saved outputs].
 
 = Code chunks
 

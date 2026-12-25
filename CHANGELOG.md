@@ -9,6 +9,7 @@
 - Hiding code or results on a website page now takes effect without rerunning the page.
 - A chunk inside a list item no longer splits the list in two.
 - Two chunks with the same label now always give an error. When one was labeled like an unlabeled chunk, such as `chunk-1`, Calepin showed the wrong results.
+- An empty `layouts/pdf.typ` in a theme now shows the document as it is, as documented. It used to give a blank page.
 - `calepin health` no longer checks links and images in comments.
 - Keep Jupyter display updates in the same chunk as the original display.
 - A Jupyter kernel that crashes while running a chunk now gives an error. Calepin used to wait forever.

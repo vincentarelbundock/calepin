@@ -6,7 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Calepin is a Rust CLI that turns `.typ` files into computational notebooks. It is Typst-native: executable code chunks live directly inside Typst documents (no Markdown layer). The CLI scans a document, executes its code chunks, and lets the real `typst` binary render the results in place. Native engines: `r`, `python`. Diagram engines: `mermaid`, `tikz`, `dot`, `d2` (stateless, always emit SVG). Any other fence language, including `julia` and `sh`, is treated as a Jupyter kernel name and routed through the Jupyter bridge; there is no `bash` alias for `sh`, and the kernel name must match (or version-prefix-match) an installed Jupyter kernel or the chunk is marked unavailable, with a warning on the terminal naming the chunk, engine, and reason (`--strict` or `CALEPIN_STRICT=1` turns that into an error).
 
-The Typst runtime is not one embedded file. `build.rs` bundles the Typst modules under `src/assets/typst-runtime/` and `runtime.rs` embeds the WASM built from `calepin-reader/` with `make reader-wasm`. At preprocess/compile time Calepin writes that bundle to `.calepin/runtime/`, plus a generated facade at `.calepin/calepin.typ` (imports the bundle and re-exports the public API) and a per-notebook binding that points the facade at that notebook's results and config. The reader module lives in `src/assets/typst-runtime/reader/` and also ships inside the single published Typst package, `packages/calepin/<version>/`, which gives plain Typst static listings and `calepin.notebook`.
+There is one Typst library, in `src/assets/typst-runtime/` (entry point `lib.typ`). `build.rs` embeds it in the CLI, which copies it to `.calepin/runtime/` and writes `.calepin/calepin.typ`, a file that only re-exports it, and `.calepin/<stem>/calepin.typ`, the same library bound to one notebook. `make typst-package` assembles the single Typst Universe package from the same files plus the manifest in `packages/calepin/<version>/`. Only `active.typ`, which says where the saved results are, differs between a project and the package. A package cannot open project files from a text path, so a document that uses it passes its results as a `path(...)` value (`calepin.document.with(results: path("paper.ipynb"))`). The notebook reader (`reader/`, exposed as `calepin.notebook`) uses the WASM built from `calepin-reader/` with `make reader-wasm`.
+
+The content of existing `.typ` documents must keep working across versions. `.calepin/` may change freely: the cache fingerprint includes the version, so an upgrade regenerates it.
 
 ## Commands
 
@@ -38,6 +40,12 @@ Calepin never renders Typst itself. It wraps the user's `typst` binary and drive
 Between the two passes, `typst::execute` runs every chunk and writes `results.ipynb` (nbformat 4.5, plus a Calepin schema version generated from `typst/model.rs` into `docs-src/reference/generated.md`).
 
 So the data flow is: `preprocess` (write the runtime bundle -> query metadata -> execute chunks -> write results.ipynb) then `compile_with_typst` (render with results spliced in). `handle_compile` in `typst/cli.rs` chains these; `watch` does the same once, then keeps both processes alive (see below).
+
+### Entry files
+
+Typst never compiles the user's file directly. `EntryWriter` (`typst/preprocess/staging.rs`) writes one entry file per pass beside the document (`.calepin-entry.<stem>.wrapper.typ` and `.query-wrapper.typ`): an import of the library, `#show: _entry.with(...)`, then the theme's `layouts/pdf.typ` with the document's text in it. Behavior shared by all documents belongs in `_entry` in `lib.typ`, not in generated source.
+
+Before that, `typst/source_rewrite.rs` adapts the text with Typst's own parser (the `typst-syntax` crate): imports of Calepin point to the local library, `store.set(` becomes `store.set_(` because `set` is a keyword, and each top-level fence is wrapped in a call to the library. Fences elsewhere (lists, included chapters) are caught by a show rule in the library. Both end in `_fenced-chunk`, which must take the same decision in the query and render passes. `utils/typst_source.rs` holds the other questions asked of Typst source without running it; do not write a new scanner by hand.
 
 ### Reserved inputs
 
