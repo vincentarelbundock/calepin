@@ -10,26 +10,11 @@ The original Typst document remains authoritative for prose, themes, computation
 
 The first compile runs the code again. Check for chunks that write files, update databases or call paid services before rebuilding. If results are expensive or impossible to reproduce, keep a copy of the entire project including the hidden `.calepin` directory (or your custom asset directory), external inputs and rendered files. Keep the previous CLI binary with that copy. Git normally excludes the cache.
 
-Try the new CLI on a separate copy. Check tables, figures, references and blog thumbnails. Rebuild once more to check cache reuse. To roll back, use the old CLI with the untouched copy and original templates. Switching binaries in one working directory can rerun the code in either direction.
-
-## Upgrading an existing blog
-
-If your site's `blog.typ` reads `results.json`, update it before rebuilding. The first compile renames each old `results.json` to `results.legacy.json`, so a listing that still reads it stops the build with a missing-file error instead of showing outdated thumbnails.
-
-Replace the whole `_listing-thumbnail` function in `blog.typ`, and in localized versions such as `fr/blog.typ`, with the following. The rest of the file stays the same.
-
-```typ
-#let _listing-thumbnail(page) = {
-  let automatic = page.at("thumbnail", default: none)
-  _meta(page, "thumbnail", default: automatic)
-}
-```
-
-Calepin saves the first visible figure of each page as a small file and lists its path as `thumbnail` in `calepin.pages()`. Recompile the whole website to refresh the listing.
+Old `.typ` files work without changes. Everything in `.calepin` is generated, and the CLI rebuilds it after an upgrade. Switching binaries in one working directory can rerun the code in either direction.
 
 ## Build and use
 
-Existing documents retain the same Calepin imports, fences, options, references and store syntax. Recompile once to regenerate old caches. The CLI does not read legacy results or figure trees. It renames an old `results.json` to `results.legacy.json` and its `figures` directory to `figures.legacy`. A document that includes a file from `figures` therefore stops with an error instead of showing an old figure. Use the ordinary clean command if you want to remove them.
+Existing documents retain the same Calepin imports, fences, options, references and store syntax. Recompile once to regenerate old caches. The CLI does not read old results. It replaces an old `results.json` and deletes its `figures` directory, so a document cannot show an outdated figure.
 
 ```sh
 calepin compile paper.typ
@@ -111,7 +96,7 @@ The standalone reader renders code in a block containing inline raw text. This k
 
 Choose the preferred supported image first, then SVG, PNG, JPEG and paged PDF. HTML uses data URLs and skips PDF. A PDF-only image requires another representation for HTML. Paged output passes SVG bytes directly to Typst and decodes binary formats with the shared reader plugin. Image decoding is lazy. Large notebooks still incur JSON parsing cost.
 
-Listing thumbnails skip cells with hidden results. The notebook still contains those outputs.
+Calepin saves the first visible figure of each document as `thumbnail.svg`, `.png` or `.jpg` and lists it as `thumbnail` in `calepin.pages()`. It also names the file in a small `results.json`, because every `blog.typ` created by 0.0.67 or earlier looks for a figure there. That file holds no results. Listing thumbnails skip cells with hidden results. The notebook still contains those outputs.
 
 ### Cache lifecycle
 

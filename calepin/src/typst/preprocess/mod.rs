@@ -186,7 +186,7 @@ pub fn refresh_cached_preprocess_output(mut plan: PreprocessPlan) -> Result<Prep
     let bytes = updated_record(bytes, &plan.chunks)?;
     let hash = xxh3_64(&bytes);
     if hash != manifest.record_hash {
-        write_record(&plan.layout.results_path, &bytes)?;
+        write_record(&plan.layout, &bytes)?;
         manifest.record_hash = hash;
     }
     write_manifest(&plan.layout, &manifest)?;
@@ -1064,11 +1064,10 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         completed_store.clone(),
         generation.clone(),
     )?;
-    super::results::retire_legacy_results(&plan.layout.results_path)?;
     // Publish results before the wrapper. The wrapper carries the same
     // generation and refuses to render against a mismatched results snapshot,
     // so an active Typst watcher cannot publish a mixed build.
-    let record_hash = write_results(&plan.layout.results_path, &document)?;
+    let record_hash = write_results(&plan.layout, &document)?;
     plan.store = Value::Object(completed_store.clone());
     plan.raw_languages = raw_languages_for_chunks(&plan.chunks);
     write_final_render_wrapper(&mut plan, &generation)?;
@@ -1822,7 +1821,7 @@ mod tests {
             }],
         )
         .unwrap();
-        write_results(&layout.results_path, &results).unwrap();
+        write_results(&layout, &results).unwrap();
         let mut executables = ExecutablePaths::defaults();
         executables.python = PathBuf::from("/no/such/python");
 
@@ -1868,13 +1867,13 @@ mod tests {
         let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let generation = completed_generation(plan.fingerprint, &serde_json::Map::new()).unwrap();
         record["metadata"]["calepin"]["generation"] = serde_json::json!(generation);
-        let hash = write_results(&path, &record).unwrap();
+        let hash = write_results(&plan.layout, &record).unwrap();
         write_expansion_manifest(&plan, &generation, hash, &serde_json::Map::new()).unwrap();
         let snapshot = validated_snapshot(&mut plan, CacheUse::Export)
             .unwrap()
             .unwrap();
         record["metadata"]["calepin"]["store"] = serde_json::json!({"private":"different build"});
-        write_results(&path, &record).unwrap();
+        write_results(&plan.layout, &record).unwrap();
         let export = updated_record(snapshot.bytes, &plan.chunks).unwrap();
         assert_eq!(xxh3_64(&export), hash);
         assert_ne!(export, fs::read(path).unwrap());

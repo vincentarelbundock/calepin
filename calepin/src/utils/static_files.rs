@@ -58,7 +58,6 @@ fn is_computation_record(path: &Path) -> bool {
     const RECORDS: &[&str] = &[
         "results.ipynb",
         "results.json",
-        "results.legacy.json",
         "expansion.json",
         "query-store.json",
     ];
@@ -386,7 +385,6 @@ mod tests {
         for file in [
             "results.ipynb",
             "results.json",
-            "results.legacy.json",
             "expansion.json",
             "query-store.json",
         ] {

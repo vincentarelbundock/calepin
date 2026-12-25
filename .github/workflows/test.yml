@@ -99,7 +99,7 @@ jobs:
           cargo clippy -p calepin-reader --target wasm32-unknown-unknown -- -D warnings
           cargo build --locked -p calepin-reader --profile reader --target wasm32-unknown-unknown
 
-      - name: Build the last JSON writer for migration tests
+      - name: Build 0.0.67 for upgrade tests
         run: |
           # Pin 0.0.67 even after the default branch switches to notebooks.
           baseline=1d044eb045a4abec1acda8ab763c920343d67f3e
@@ -115,7 +115,7 @@ jobs:
       - name: Check notebook export and the calepin Typst package
         run: python calepin/tests/notebooks.py
 
-      - name: Compare rendered output and exercise upgrades and rollback
+      - name: Compare rendered output and exercise upgrades
         run: python calepin/tests/compatibility.py "$RUNNER_TEMP/calepin-legacy" target/debug/calepin --core
 
   # Lightweight cross-platform check: builds and runs the unit/integration

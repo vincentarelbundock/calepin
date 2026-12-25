@@ -33,18 +33,13 @@ def run(cwd, *args, failure=None):
     return result.stdout
 
 
-def snapshot(path, *, migrated=False):
+def snapshot(path):
     if path.suffix == ".pdf":
         text = run(path.parent, "pdftotext", path, "-")
         # Poppler writes all pages as successive PPM images on stdout.
         pixels = run(path.parent, "pdftoppm", "-r", "96", path)
         return text, hashlib.sha256(pixels).digest()
     doc = BeautifulSoup(path.read_bytes(), "html.parser", from_encoding="utf-8")
-    if migrated and path.name in ("blog.html", "blogue.html"):
-        # The source viewer embeds the deliberately changed listing template.
-        source = doc.find(id="calepin-website-source-data")
-        if source:
-            source.decompose()
     for img in doc.find_all("img", src=True):
         src = img["src"]
         if src.startswith("data:"):
@@ -81,7 +76,7 @@ def compare(old, new, name):
                 )
 
 
-def render(binary, folder, source, options, *, migrated=False):
+def render(binary, folder, source, options):
     if source.is_dir():
         shutil.copytree(source, folder / "src", ignore=IGNORE)
         # The documentation config points to ../.venv/bin/python.
@@ -97,7 +92,7 @@ def render(binary, folder, source, options, *, migrated=False):
     run(folder, binary, "compile", *args, *options)
     duration = time.monotonic() - start
     outputs = {
-        p.relative_to(folder): snapshot(p, migrated=migrated)
+        p.relative_to(folder): snapshot(p)
         for p in (folder / "out").rglob("*")
         if p.suffix in (".pdf", ".html")
     }
@@ -105,21 +100,17 @@ def render(binary, folder, source, options, *, migrated=False):
 
 
 def blog(old, new, folder):
-    # Upgrade just the localized listing templates as documented, leaving
-    # the content, theme and website configuration untouched.
+    # A website created by the old version must build without any edit.
     original = folder / "original"
-    fresh = folder / "fresh"
     run(folder, old, "new", "website", original)
-    run(folder, new, "new", "website", fresh)
-    before, _ = render(old, folder / "before", original, [], migrated=True)
-    for listing, page in [("blog.typ", "blog.html"), ("fr/blog.typ", "fr/blogue.html")]:
-        shutil.copyfile(fresh / listing, original / listing)
+    before, _ = render(old, folder / "before", original, [])
+    for page in ("blog.html", "fr/blogue.html"):
         if Path("out", page) not in before:
-            raise AssertionError(f"missing listing {listing}")
-    after, _ = render(new, folder / "after", original, [], migrated=True)
+            raise AssertionError(f"missing listing {page}")
+    after, _ = render(new, folder / "after", original, [])
     compare(before, after, "blog")
-    # Repeat in place with a real legacy thumbnail and change the plotted
-    # data. A listing that still reads results.json could silently show it.
+    # Repeat in place, over the old cache, with a figure that changes. The
+    # listing must show the figure of the current build.
     site = folder / "before/src"
     post = site / "posts/code-and-results.typ"
     body = post.read_text() + "\n```r\n#| fig-device-format: png\nplot(1:3)\n```\n"
@@ -139,21 +130,18 @@ def blog(old, new, folder):
 
     post.write_text(body)
     previous = thumbnail(old, "legacy")
-    # Without the documented template change, the build must fail visibly.
-    post.write_text(body.replace("plot(1:3)", "plot(2:1)"))
-    run(folder, new, "compile", site, "unmigrated", failure=b"results.json")
-    for listing in ("blog.typ", "fr/blog.typ"):
-        shutil.copyfile(fresh / listing, site / listing)
+    if thumbnail(new, "upgraded") != previous:
+        raise AssertionError("the same figure changed after the upgrade")
     post.write_text(body.replace("plot(1:3)", "plot(3:1)"))
     if thumbnail(new, "updated") == previous:
-        raise AssertionError("stale thumbnail after migration")
+        raise AssertionError("outdated thumbnail after the upgrade")
     print(
-        f"PASS bilingual blog migration ({len(after)} outputs) and thumbnail refresh",
+        f"PASS untouched bilingual blog ({len(after)} outputs) and thumbnail refresh",
         flush=True,
     )
 
 
-def migration(old, new, folder):
+def upgrade(old, new, folder):
     source = folder / "paper.typ"
     cache = folder / ".calepin/paper"
     record = cache / "results.ipynb"
@@ -176,17 +164,14 @@ print("original")
             raise AssertionError((text, runs.read_text(), count))
 
     check(old, 1, b"original")
-    legacy = (cache / "results.json").read_bytes()
     check(new, 2, b"original")
     check(new, 2, b"original")
     previous = record.read_bytes()
     source.write_text(code.replace("original", "updated"))
     run(folder, new, "export", source, failure=b"stale")
     check(new, 3, b"updated")
-    if (cache / "results.json").exists():
+    if b"original" in (cache / "results.json").read_bytes():
         raise AssertionError("outdated results are still readable by old templates")
-    if (cache / "results.legacy.json").read_bytes() != legacy:
-        raise AssertionError("upgrade lost legacy data")
     # Simulate interrupted publication: old record with a newer fingerprint.
     for count, damaged in enumerate((previous, b'{"cells":'), 4):
         record.write_bytes(damaged)
@@ -194,8 +179,6 @@ print("original")
         check(new, count, b"updated")
         if json.loads(record.read_bytes())["nbformat"] != 4:
             raise AssertionError("invalid recovered notebook")
-    check(old, 6, b"updated")
-    check(new, 7, b"updated")
 
 
 def main():
@@ -215,8 +198,8 @@ def main():
     cases = []
     if not args.sites_only:
         with tempfile.TemporaryDirectory() as d:
-            migration(old, new, Path(d))
-            print("PASS migration, cache reuse, recovery and rollback", flush=True)
+            upgrade(old, new, Path(d))
+            print("PASS upgrade, cache reuse and recovery", flush=True)
         with tempfile.TemporaryDirectory() as d:
             blog(old, new, Path(d))
         for fmt in ("pdf", "html"):

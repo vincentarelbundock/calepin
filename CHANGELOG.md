@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- Before rebuilding a blog, [replace one function in each `blog.typ`](https://github.com/vincentarelbundock/calepin/blob/main/specs/notebook-runtime.md#upgrading-an-existing-blog) that reads `results.json`. A listing that has not been updated now stops the build instead of showing outdated thumbnails.
 - The first compile after upgrading reruns your code and saves results and figures in a single Jupyter notebook.
 - `calepin compile` and `calepin watch` can use less memory for large outputs, especially hidden results and multiline text.
 - Overlapping builds of the same document or website now wait for each other. You can still compile or export a document while `calepin watch` is running.

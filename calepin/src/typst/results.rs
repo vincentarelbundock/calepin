@@ -11,9 +11,7 @@ use super::io::{write_durably_if_changed, write_if_changed};
 use super::model::{
     ChunkResultDocument, ChunkSpec, LayoutPaths, ResultItem, ResultItemType, RESULT_SCHEMA_VERSION,
 };
-use super::paths::slash_path;
-
-const LEGACY_RESULTS_BACKUP: &str = "results.legacy.json";
+use super::paths::{artifact_reference, slash_path};
 
 fn encode_outputs(items: Vec<ResultItem>, metadata: &mut Value) -> Vec<Value> {
     let mut outputs = Vec::new();
@@ -126,27 +124,6 @@ pub fn build_results_document_with_store(
     Ok(record)
 }
 
-/// Move a `results.json` left by Calepin 0.0.67 or earlier out of the way. A
-/// template that still reads it would otherwise show outdated results without
-/// any error, and so would a document that includes a file from `figures`.
-/// Renamed rather than deleted: the results may be costly to redo.
-pub fn retire_legacy_results(results_path: &Path) -> Result<()> {
-    let legacy = results_path.with_file_name("results.json");
-    if !legacy.is_file() {
-        return Ok(());
-    }
-    let figures = legacy.with_file_name("figures");
-    if figures.is_dir() {
-        // Left by an earlier upgrade that was rolled back.
-        let backup = legacy.with_file_name("figures.legacy");
-        let _ = std::fs::remove_dir_all(&backup);
-        std::fs::rename(&figures, backup)
-            .with_context(|| format!("failed to rename outdated {}", figures.display()))?;
-    }
-    std::fs::rename(&legacy, legacy.with_file_name(LEGACY_RESULTS_BACKUP))
-        .with_context(|| format!("failed to rename outdated {}", legacy.display()))
-}
-
 /// Names a listing thumbnail can have, by image type in order of preference.
 const THUMBNAILS: &[(&str, &str)] = &[
     ("image/svg+xml", "thumbnail.svg"),
@@ -154,21 +131,38 @@ const THUMBNAILS: &[(&str, &str)] = &[
     ("image/jpeg", "thumbnail.jpg"),
 ];
 
-/// Save the first figure a page shows as a small file, so that a listing does
-/// not have to load the results of every page.
-pub fn save_thumbnail(layout: &LayoutPaths) -> Result<()> {
-    let record: Value = serde_json::from_slice(&std::fs::read(&layout.results_path)?)?;
-    let image = first_visible_image(&record);
-    for (_, name) in THUMBNAILS {
+/// Save the first figure a document shows as a small file, so that a listing
+/// does not have to load the results of every page.
+///
+/// Every `blog.typ` written before the notebook format looks for that figure in
+/// `results.json`, so name it there too, in the layout those files expect.
+fn write_listing_files(layout: &LayoutPaths, record: &Value) -> Result<()> {
+    let listing = layout.artifact_path("results.json");
+    let written_by_old_version = std::fs::read(&listing)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|old| old.get("calepin_version").is_some());
+    if written_by_old_version {
+        // Its figures are outdated, and a document could still include one.
+        let _ = std::fs::remove_dir_all(layout.artifact_path("figures"));
+    }
+    let image = first_visible_image(record);
+    let mut chunks = Map::new();
+    for (mime, name) in THUMBNAILS {
         let path = layout.artifact_path(name);
         match &image {
-            Some((current, bytes)) if current == name => write_if_changed(&path, bytes)?,
+            Some((current, bytes)) if current == name => {
+                write_if_changed(&path, bytes)?;
+                let path = artifact_reference(&layout.root, &path)?;
+                let item = json!({"data": {*mime: {"path": path}}});
+                chunks.insert("thumbnail".to_string(), json!({"items": [item]}));
+            }
             _ => {
                 let _ = std::fs::remove_file(path);
             }
         }
     }
-    Ok(())
+    write_if_changed(&listing, serde_json::to_vec(&json!({"chunks": chunks}))?)
 }
 
 /// The thumbnail saved in an artifact directory, if there is one.
@@ -229,15 +223,18 @@ pub fn hidden_content(record: &[u8]) -> Result<(usize, usize)> {
     Ok((cells, stored))
 }
 
-pub fn write_results(path: &Path, document: &Value) -> Result<u64> {
+pub fn write_results(layout: &LayoutPaths, document: &Value) -> Result<u64> {
     let mut bytes = serde_json::to_vec(document)?;
     bytes.push(b'\n');
-    write_record(path, &bytes)?;
+    write_durably_if_changed(&layout.results_path, &bytes)?;
+    write_listing_files(layout, document)?;
     Ok(xxh3_64(&bytes))
 }
 
-pub fn write_record(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_durably_if_changed(path, bytes)
+/// Save a record whose display options changed.
+pub fn write_record(layout: &LayoutPaths, bytes: &[u8]) -> Result<()> {
+    write_durably_if_changed(&layout.results_path, bytes)?;
+    write_listing_files(layout, &serde_json::from_slice(bytes)?)
 }
 
 /// Apply the chunks' current display options to a verified record.
