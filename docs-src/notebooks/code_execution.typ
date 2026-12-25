@@ -53,9 +53,10 @@ Python or R, or in the Typst web app. Import the package and name the notebook:
 `typst compile paper.typ` then shows the same figures, tables and numbers.
 `calepin compile` ignores the saved notebook and uses its own results.
 
-After you change the code of a chunk, plain Typst hides its output until you
-compile and export again. It also hides the output of later chunks in the same
-language, because they could depend on that code.
+After you change the code of a chunk, plain Typst shows a notice in place of its
+output until you compile and export again. It does the same for later chunks in
+the same language, because they could depend on that code. To hide the notices,
+write `#calepin.setup(fallback-warning: false)`.
 
 To use the value store in such a document, write
 `#context calepin.store.get("name")` to read a value and

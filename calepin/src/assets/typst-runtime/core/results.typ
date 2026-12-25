@@ -65,7 +65,7 @@
   if found.len() == 0 { return none }
   assert(found.len() == 1, message: "Duplicate Calepin label: " + label)
   let cell = book.cells.at(found.first())
-  let chunk = cell.metadata.calepin + (source: cell.source)
+  let chunk = cell.metadata.calepin + (source: cell.source, silent: cell.outputs.len() == 0)
   if render { chunk.insert("items", _items(cell)) }
   chunk
 }

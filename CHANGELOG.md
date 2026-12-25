@@ -22,7 +22,8 @@
 - Editing an image now reruns a chunk that puts the name of the image together, such as `"plot." + ext`.
 - Builds of one document with different `asset-dir` settings can run at the same time.
 - Use `calepin export` to share saved results (it tells you when the notebook contains hidden code, hidden results or stored values) and `calepin.notebook` to read them in another document.
-- A document can show its saved results with plain Typst, without Calepin, Python or R. Run `calepin export`, then write `calepin.document.with(results: path("paper.ipynb"))`.
+- A document can show its saved results with plain Typst, without Calepin, Python or R. Run `calepin export`, then write `calepin.document.with(results: path("paper.ipynb"))`. Results that may be outdated because code changed are replaced by a notice.
+- HTML made with plain Typst now shows figures and `calepin.elements`. They were missing or incomplete, because the library assumed a PDF.
 - Read saved Jupyter and Calepin outputs in Typst without running the code.
 
 ## 0.0.67

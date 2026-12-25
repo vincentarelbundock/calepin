@@ -42,9 +42,13 @@ Then name the file in the document:
 #show: calepin.document.with(results: path("paper.ipynb"))
 ```
 
-`typst compile paper.typ` now shows the same figures, tables and numbers. Run `calepin export paper.typ --force` again after changing the code. Until then, a chunk whose code changed shows no output. To read a stored value, write `#context calepin.store.get("name")`.
+`typst compile paper.typ` now shows the same figures, tables and numbers, in PDF and in HTML.
 
-Without `results`, code chunks appear as listings, references to their figures still resolve, and a notice explains that nothing was run. To hide the notice:
+After you change code, run `calepin compile paper.typ` and `calepin export paper.typ --force` again. Until then, plain Typst shows a notice in place of the results of that chunk and of later chunks in the same language, because they could depend on the change.
+
+To read a stored value, write `#context calepin.store.get("name")`. To set one, write `#calepin.store.set_("name", 1)`. Plain Typst does not accept `calepin.store.set`, because `set` is a keyword.
+
+Without `results`, code chunks appear as listings, references to their figures still resolve, and a notice explains that nothing was run. To hide this notice and those about outdated results:
 
 ```typst
 #calepin.setup(fallback-warning: false)

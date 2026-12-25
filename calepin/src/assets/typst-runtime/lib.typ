@@ -95,6 +95,7 @@
 // `results` names a saved notebook, so that plain Typst can show it. Under
 // Calepin the results of the current build always win.
 #let _document(config, results: none, body) = {
+  runtimeconfig._check-path(results, "calepin.document.with(results: ")
   if results != none and not target._is-managed() {
     runtimeconfig._document-config.update((results: results, shared: true))
   }

@@ -2,6 +2,7 @@
 #import "media.typ"
 #import "codec.typ"
 #import "record.typ"
+#import "../core/config.typ": _check-path, _packaged
 
 #let load(document) = {
   let raw = if type(document) == bytes { document } else { bytes(json.encode(document)) }
@@ -10,7 +11,10 @@
 }
 
 // Call with path("file.ipynb") for paths relative to the importing document.
-#let open(file) = load(read(file, encoding: none))
+#let open(file) = {
+  if _packaged { _check-path(file, "calepin.notebook.open(") }
+  load(read(file, encoding: none))
+}
 #let metadata(book, key: none) = {
   if key == none { record.parse(book.raw).metadata } else { record.find(book.raw, key).metadata }
 }

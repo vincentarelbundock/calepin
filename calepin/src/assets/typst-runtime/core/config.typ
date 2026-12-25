@@ -15,6 +15,13 @@
   "source-dir": "",
 )
 
+// Typst would look for a text path inside the package, and say that a file is
+// missing that the author can see.
+#let _check-path(file, call) = {
+  assert(type(file) != str,
+    message: "Write `" + call + "path(" + repr(file) + "))`. A Typst package cannot open a file from a text path.")
+}
+
 // Calepin always supplies a results input when it runs Typst, so its presence
 // selects the complete configuration from `sys.inputs`. Editors supply none,
 // and get the notebook that was rendered last.

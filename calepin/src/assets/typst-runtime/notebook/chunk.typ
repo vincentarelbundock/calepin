@@ -1,6 +1,6 @@
 #import "../core/config.typ": _context-config, _packaged
 #import "../core/results.typ": _result-chunk
-#import "../core/target.typ": _is-managed, _is-query
+#import "../core/target.typ": _is-html, _is-managed, _is-query
 #import "chunk-support.typ": _derive-label, _disable-raw-chunk-transforms, _without-raw-chunk-transforms
 #import "chunk-support.typ": _raw-node, _raw-text, _relocate-opts, _sync-auto-label-counter
 #import "code.typ": _html-themed-raw-block, _input-block
@@ -148,10 +148,10 @@
   0
 }
 
-// The `#| echo:` directive of a fence header, or none. Calepin parses the
-// header on the Rust side and stores the result, so this is only read when a
-// plain Typst preview meets a chunk added since the last run.
-#let _qmd-header-echo(body) = {
+// A true or false directive of a fence header, such as `#| echo:`, or none.
+// Calepin parses the header on the Rust side and stores the result, so this is
+// only read when plain Typst meets a chunk that has changed since the last run.
+#let _qmd-header-flag(body, key) = {
   let code = _raw-text(body)
   let code = if code.starts-with("\n") { code.slice(1) } else { code }
   for line in code.split("\n") {
@@ -161,7 +161,7 @@
     }
     let directive = trimmed.slice(2).trim()
     let colon = directive.position(":")
-    if colon != none and directive.slice(0, colon).trim() == "echo" {
+    if colon != none and directive.slice(0, colon).trim() == key {
       let value = directive.slice(colon + 1).trim()
       return if value in ("false", "FALSE", "False") {
         false
@@ -259,6 +259,29 @@
   }
 }
 
+// A message of the library in the document itself, because a package cannot make
+// Typst print a warning. Needs context.
+#let _notice(inline: false, body) = {
+  let (fill, line) = ("#fff8d9", "#d8b94e")
+  if _is-html() {
+    let style = "background: " + fill + "; color: #1f2933; border: 1px solid " + line + "; padding: 0.2em 0.5em;"
+    std.html.elem(if inline { "span" } else { "div" }, attrs: (style: style), body)
+  } else if inline {
+    box(fill: rgb(fill), stroke: 0.5pt + rgb(line), outset: (y: 0.2em), inset: (x: 0.2em), body)
+  } else {
+    block(width: 100%, fill: rgb(fill), stroke: 0.5pt + rgb(line), radius: 2pt, inset: (x: 0.65em, y: 0.45em), body)
+  }
+}
+
+// Stands where a shared document would otherwise lose a result without a trace.
+#let _outdated-notice(inline: false) = {
+  if not _fallback-warning() { return }
+  _notice(inline: inline, if inline [outdated] else [
+    #strong[Outdated:] this code, or code before it, changed after the results
+    were saved. Run `calepin compile`, then `calepin export --force`.
+  ])
+}
+
 #let _warning-shown = state("calepin-warning-shown", false)
 
 // Said once per document, by the Typst package only. A project copy exists
@@ -266,13 +289,7 @@
 #let _not-executed-warning() = context {
   if not _packaged or _is-managed() or _warning-shown.get() or not _fallback-warning() { return }
   _warning-shown.update(true)
-  block(
-    width: 100%,
-    fill: rgb("#fff8d9"),
-    stroke: 0.5pt + rgb("#d8b94e"),
-    radius: 2pt,
-    inset: (x: 0.65em, y: 0.45em),
-  )[
+  _notice[
     #strong[Calepin warning:] This document was compiled directly with Typst, without saved results.
     Code chunks are shown unevaluated. Run `calepin compile` to execute them. See
     #link("https://vincentarelbundock.github.io/calepin")[vincentarelbundock.github.io/calepin].
@@ -334,7 +351,7 @@
     // to `_render-results`, which converts their JSON form for the active
     // target. Function-call options already match what is stored, so this is a
     // no-op for them.
-    let chunk = if results-path != none and results-path != "" {
+    let chunk = if has-results {
       _result-chunk(label, config: runtime-config)
     } else {
       none
@@ -360,6 +377,7 @@
       // result whose source no longer matches this chunk is treated as not
       // computed yet. Under Calepin the results are fresh (compile) or about to
       // be refreshed (watch), so the check applies only to plain previews.
+      let saved = chunk
       let stale = false
       let changed = chunk == none
       if chunk != none {
@@ -394,7 +412,9 @@
       // document that is shared with its results may never run it again, so
       // hide the results that a changed chunk could affect. A project preview
       // keeps them, because Calepin is about to replace them.
-      if runtime-config.at("shared", default: false) and engine not in _stateless-engines {
+      let shared = runtime-config.at("shared", default: false)
+      let edited = saved == none or stale
+      if shared and engine not in _stateless-engines {
         if changed and not options.at("inline-output") {
           label-step += _changed-engines.update(engines => engines + (engine,))
         }
@@ -403,17 +423,17 @@
       if stale {
         chunk = none
       }
-      if chunk != none {
-        let stored = chunk.at("options", default: (:))
+      if not edited {
+        let stored = saved.at("options", default: (:))
         for key in ("echo", "results", "results-location", "warning", "message") {
           if key in stored {
             options.insert(key, stored.at(key))
           }
         }
       } else if not _is-managed() {
-        let header-echo = _qmd-header-echo(body)
-        if header-echo != none {
-          options.insert("echo", header-echo)
+        for key in ("echo", "eval") {
+          let flag = _qmd-header-flag(body, key)
+          if flag != none { options.insert(key, flag) }
         }
       }
       let show-echo = options.at("echo") == true
@@ -441,7 +461,7 @@
       let renders-results = (
         results-path != none and results-path != "" and not _results-hidden(results-mode)
       )
-      if renders-results and chunk == none and not _is-managed() {
+      if has-results and chunk == none and not _is-managed() {
         // Plain Typst preview of a chunk added since the last Calepin run: no
         // output yet. Show the source if it echoes, and keep `@fig-`/`@tbl-`
         // references resolvable with the query pass's empty placeholders (an
@@ -449,6 +469,12 @@
         // missing result stays an error in `_render-results`.
         if show-echo {
           _listing-block(code, engine, label, crossref-labels, options)
+        }
+        // Other results or stored values can depend on edited code, so it gets
+        // a notice even if it shows nothing itself.
+        let missing = if edited { options.at("eval") != false } else { renders-results and not saved.silent }
+        if shared and missing {
+          _outdated-notice(inline: options.at("inline-output"))
         }
         let unanchored = crossref-labels.filter(name => (
           type(name) == str and not (show-echo and name.starts-with("lst-"))
@@ -676,6 +702,8 @@
             overrides: overrides,
             config: runtime-config,
           )
+        } else if runtime-config.at("shared", default: false) {
+          _outdated-notice(inline: opts.at("inline-output"))
         }
       }
     }

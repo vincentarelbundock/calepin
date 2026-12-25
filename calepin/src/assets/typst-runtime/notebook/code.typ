@@ -1,5 +1,5 @@
 #import "../00_syntax-theme.typ": _input-syntax-theme, _output-syntax-theme, _paged-syntax-theme
-#import "../core/target.typ": _is-html
+#import "../core/target.typ": _is-html, _target
 
 // Chunk chrome is emitted as *labeled, unstyled* carriers. Every visual
 // treatment is applied later by show rules (see `chrome.typ`), so a document
@@ -111,8 +111,9 @@
 // chunk detection keeps matching the user's own fences either way.
 //
 // The two targets need different themes. HTML gets the sentinel, whose colors
-// are rewritten into CSS classes after export; that rewrite is what drives
-// light/dark. Paged gets the real palette, since nothing rewrites it later.
+// Calepin rewrites into CSS classes after export; that rewrite is what drives
+// light/dark. Paged output, and HTML made without Calepin, get the real palette,
+// since nothing rewrites it later.
 //
 // A document's own `set raw(theme: ..)` therefore does not reach chunk source.
 // Forwarding it is not merely unimplemented: the value arrives as the path the
@@ -125,7 +126,11 @@
       class: "sourceCode",
       "data-lang": _block-lang-label(lang),
     ))[
-      #_input-carrier(_raw-block(code, lang: lang, theme: _input-syntax-theme))
+      #_input-carrier(_raw-block(
+        code,
+        lang: lang,
+        theme: if _target == none { _paged-syntax-theme } else { _input-syntax-theme },
+      ))
     ]
   } else {
     _input-carrier(_raw-block(code, lang: lang, theme: _paged-syntax-theme))

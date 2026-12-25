@@ -242,7 +242,7 @@ Stored #context calepin.store.get("n"), inline #calepin.inline("python", `n + 1`
     def words(self, name="paper.pdf"):
         return self.command("pdftotext", name, "-").split()
 
-    def test_shared_document_hides_results_that_a_change_could_affect(self):
+    def test_shared_document_marks_results_that_a_change_could_affect(self):
         paper = self.root / "paper.typ"
         source = """#import "@preview/calepin:0.2.0"
 #show: calepin.document.with(results: path("paper.ipynb"))
@@ -251,21 +251,82 @@ Stored #context calepin.store.get("n"), inline #calepin.inline("python", `n + 1`
 x = "before"
 ```
 ```python
+y = "silent"
+```
+```python
+#| label: fig-x
+#| results: hide
 print(x, "python")
+```
+```python
+#| eval: false
+never
 ```
 ```python3
 print("another", "engine")
 ```
+Moved: #calepin.results("fig-x")
+Inline: #calepin.inline("python", `len(x)`)
 """
         paper.write_text(source)
         self.command(CLI, "compile", "paper.typ")
         self.command(CLI, "export", "paper.typ")
         shutil.rmtree(self.root / ".calepin")
+
+        def text():
+            self.command("typst", "compile", "paper.typ")
+            return " ".join(self.words())
+
+        self.assertEqual(text(), "another engine Moved: before python Inline: 6")
+        edited = source.replace('x = "before"', 'x = "after"')
+        paper.write_text(edited)
+        notice = "Outdated: .*? --force."
+        self.assertRegex(
+            text(), f"^{notice} another engine Moved: {notice} Inline: outdated$"
+        )
+        # The notices are optional. The outdated results stay hidden.
+        paper.write_text(
+            edited.replace("echo: false", "echo: false, fallback-warning: false")
+        )
+        self.assertEqual(text(), "another engine Moved: Inline:")
+        # Code that does not run has no results to miss.
+        paper.write_text(source.replace("never", "ever"))
+        self.assertNotIn("utdated", text())
+
+    def test_plain_typst_makes_html(self):
+        (self.root / "paper.typ").write_text("""#import "@preview/calepin:0.2.0"
+#show: calepin.document.with(results: path("paper.ipynb"))
+```python
+#| fig-caption: A plot
+#| fig-alt-text: A line
+import matplotlib.pyplot as plt
+_ = plt.plot([1, 3, 2])
+```
+#calepin.elements.columns(columns: 2)[left][right]
+#calepin.elements.target(html: [for the web], paged: [for print])
+""")
+        self.command(CLI, "compile", "paper.typ")
+        self.command(CLI, "export", "paper.typ")
+        shutil.rmtree(self.root / ".calepin")
         self.command("typst", "compile", "paper.typ")
-        self.assertEqual(self.words(), ["before", "python", "another", "engine"])
-        paper.write_text(source.replace('x = "before"', 'x = "after"'))
-        self.command("typst", "compile", "paper.typ")
-        self.assertEqual(self.words(), ["another", "engine"])
+        self.assertIn("for print", " ".join(self.words()))
+        self.command("typst", "compile", "--features=html", "paper.typ", "paper.html")
+        page = (self.root / "paper.html").read_text()
+        for expected in ["<img", 'alt="A line"', "A plot", "left", "for the web"]:
+            self.assertIn(expected, page)
+        # Calepin replaces these stand-ins for colors, but it is not here.
+        self.assertNotIn("color: #0000", page)
+
+    def test_text_path_gives_a_clear_error(self):
+        for call in [
+            '#show: calepin.document.with(results: "paper.ipynb")',
+            '#calepin.notebook.open("paper.ipynb")',
+        ]:
+            (self.root / "paper.typ").write_text(
+                f'#import "@preview/calepin:0.2.0"\n{call}\n'
+            )
+            error = 'path("paper.ipynb")'
+            self.command("typst", "compile", "paper.typ", error=error)
 
     def test_stored_values_set_in_the_document_can_be_shared(self):
         paper = self.root / "paper.typ"
@@ -307,9 +368,13 @@ Value #context calepin.store.get("x")
         self.command(CLI, "compile", "paper/figures/data.typ", "--root", ".")
         figures = self.root / ".calepin/paper/figures"
         (figures / "plot.svg").write_text("<svg/>")
-        items = [{"data": {"image/svg+xml": {"path": "/.calepin/paper/figures/plot.svg"}}}]
+        items = [
+            {"data": {"image/svg+xml": {"path": "/.calepin/paper/figures/plot.svg"}}}
+        ]
         (self.root / ".calepin/paper/results.json").write_text(
-            json.dumps({"calepin_version": "0.0.67", "chunks": {"plot": {"items": items}}})
+            json.dumps(
+                {"calepin_version": "0.0.67", "chunks": {"plot": {"items": items}}}
+            )
         )
         self.command(CLI, "compile", "paper.typ")
         self.assertFalse((figures / "plot.svg").exists())
@@ -328,7 +393,11 @@ Value #context calepin.store.get("x")
         old = self.root / "old.typ"
         old.write_text(entry.read_text())
         render = ["typst", "compile", "--input", "calepin-mode=render"]
-        render += ["--input", "calepin-results=/.calepin/paper/results.ipynb", "old.typ"]
+        render += [
+            "--input",
+            "calepin-results=/.calepin/paper/results.ipynb",
+            "old.typ",
+        ]
         self.command(*render)
         paper.write_text(source.replace("123", "456"))
         self.command(*compile)
