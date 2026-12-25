@@ -5,7 +5,6 @@ mod crossref;
 mod execute;
 mod introspect;
 pub(crate) mod io;
-mod markdown_fence;
 pub(crate) mod model;
 pub(crate) mod option_table;
 pub(crate) mod paths;

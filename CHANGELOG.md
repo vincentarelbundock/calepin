@@ -9,6 +9,7 @@
 - Hiding code or results on a website page now takes effect without rerunning the page.
 - A chunk inside a list item no longer splits the list in two.
 - Two chunks with the same label now always give an error. When one was labeled like an unlabeled chunk, such as `chunk-1`, Calepin showed the wrong results.
+- `calepin health` no longer checks links and images in comments.
 - Keep Jupyter display updates in the same chunk as the original display.
 - A Jupyter kernel that crashes while running a chunk now gives an error. Calepin used to wait forever.
 - Use `calepin export` to share saved results (it tells you when the notebook contains hidden code, hidden results or stored values) and `calepin.notebook` to read them in another document.

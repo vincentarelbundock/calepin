@@ -10,8 +10,8 @@ use std::ops::Range;
 use typst_syntax::ast::{self, AstNode};
 use typst_syntax::{parse, LinkedNode, SyntaxKind};
 
-use crate::typst::markdown_fence::{is_closing_fence, leading_backtick_count};
 use crate::typst::runtime::typst_string;
+use crate::utils::typst_source::visit;
 
 const RUNTIME_IMPORT_LEGACY: &str = "_calepin/calepin.typ";
 /// The name of the library in the files that Calepin compiles.
@@ -81,13 +81,6 @@ fn rewrite_source(source: &str, runtime_import: &str) -> (String, bool) {
         source.replace_range(range, &text);
     }
     (source, imports_calepin)
-}
-
-fn visit(node: &LinkedNode, action: &mut impl FnMut(&LinkedNode)) {
-    action(node);
-    for child in node.children() {
-        visit(&child, action);
-    }
 }
 
 /// The names under which this import makes the store available.
@@ -204,6 +197,16 @@ fn trailing_label(source: &str, fence_end: usize) -> Option<(&str, usize)> {
         .then(|| (name, fence_end + tail.trim_end().len()))
 }
 
+fn leading_backtick_count(value: &str) -> usize {
+    value.chars().take_while(|ch| *ch == '`').count()
+}
+
+fn is_closing_fence(line: &str, fence_len: usize) -> bool {
+    let closing_len = leading_backtick_count(line);
+    let rest = line[closing_len..].trim_start();
+    closing_len >= fence_len && (rest.is_empty() || rest.starts_with('<'))
+}
+
 fn line_before(source: &str, offset: usize) -> &str {
     &source[source[..offset].rfind('\n').map_or(0, |index| index + 1)..offset]
 }
@@ -211,7 +214,7 @@ fn line_before(source: &str, offset: usize) -> &str {
 /// Code may contain backticks, as in `print("```")`. Typst ends the block there,
 /// but Calepin has always looked for a closing fence on its own line. A longer
 /// fence makes both agree.
-fn lengthen_fences(source: &str) -> String {
+pub(crate) fn lengthen_fences(source: &str) -> String {
     let mut source = source.to_string();
     let mut from = 0;
     loop {
