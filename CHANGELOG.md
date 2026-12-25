@@ -9,6 +9,7 @@
 - Entries of `calepin.pages()` now have a `thumbnail` field with the first visible figure of each page.
 - Hiding code or results on a website page now takes effect without rerunning the page.
 - Keep Jupyter display updates in the same chunk as the original display.
+- A Jupyter kernel that crashes while running a chunk now gives an error. Calepin used to wait forever.
 - Use `calepin export` to share saved results (it tells you when the notebook contains hidden code, hidden results or stored values) and `calepin.notebook` to read them in another document.
 - Read saved Jupyter and Calepin outputs in Typst without running the code.
 

@@ -126,7 +126,9 @@ plt.show()
         png = book["cells"][1]["outputs"][0]["data"]["image/png"]
         self.assertTrue(base64.b64decode(png, validate=True).startswith(b"\x89PNG"))
         self.command(*export)
-        self.assertIn("hidden code, results or warnings: 1, stored values: 1", self.stderr)
+        self.assertIn(
+            "hidden code, results or warnings: 1, stored values: 1", self.stderr
+        )
         self.assertEqual(original, self.shared.read_bytes())
         self.shared.write_text("keep")
         self.command(*export, error="--force")
@@ -215,7 +217,9 @@ with Path("runs").open("a") as f:
                 photo.write_text(svg)
                 other.write_text(svg)
                 runs.write_text("")
-                (self.root / "paper.typ").write_text(f"""#import "/.calepin/calepin.typ" as calepin
+                (
+                    self.root / "paper.typ"
+                ).write_text(f"""#import "/.calepin/calepin.typ" as calepin
 #calepin.chunk("python")[```
 from pathlib import Path
 {code}
@@ -488,6 +492,59 @@ def send(kind, **content):
             "second use",
         ]:
             self.assertIn(expected, text)
+
+    def test_kernel_that_cannot_answer_stops_the_build(self):
+        lost = """print("partial")
+session = get_ipython().kernel.session
+send = session.send
+def without_idle(stream, kind, content=None, *args, **kwargs):
+    if kind != "status" or content != {"execution_state": "idle"}:
+        return send(stream, kind, content, *args, **kwargs)
+session.send = without_idle"""
+        for code, error in [
+            ("import os\nos._exit(1)", "kernel stopped before the chunk finished"),
+            (lost, "some of its output was lost"),
+        ]:
+            with self.subTest(error):
+                (self.root / "paper.typ").write_text(
+                    '#import "/.calepin/calepin.typ" as calepin\n'
+                    f'#calepin.chunk("python3")[```\n{code}\n```]\n'
+                )
+                self.command(CLI, "compile", "paper.typ", error=error)
+
+    def test_kernel_may_run_silently_and_fail_its_first_start(self):
+        started = self.root / "started"
+        launcher = self.root / "launcher.py"
+        launcher.write_text(f"""import pathlib, runpy, sys
+marker = pathlib.Path({str(started)!r})
+if not marker.exists():
+    marker.touch()
+    sys.exit(1)
+runpy.run_module("ipykernel_launcher", run_name="__main__")
+""")
+        kernel = self.root / "jupyter/kernels/calepinflaky"
+        kernel.mkdir(parents=True)
+        (kernel / "kernel.json").write_text(
+            json.dumps(
+                {
+                    "argv": [sys.executable, str(launcher), "-f", "{connection_file}"],
+                    "display_name": "Fails once",
+                    "language": "python",
+                }
+            )
+        )
+        (
+            self.root / "paper.typ"
+        ).write_text("""#import "/.calepin/calepin.typ" as calepin
+#calepin.chunk("calepinflaky")[```
+import time
+time.sleep(4)
+print("finished")
+```]
+""")
+        self.command(CLI, "compile", "paper.typ", "--strict")
+        self.assertTrue(started.exists())
+        self.assertIn("finished", self.command("pdftotext", "paper.pdf", "-"))
 
     def test_kernel_failure_reports_traceback(self):
         (

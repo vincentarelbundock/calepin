@@ -6,9 +6,10 @@
 // Jupyter message types to sentinel tags and writes them back.
 //
 // Timeout follows the same rule as every other engine: whatever duration
-// SubprocessSession was given (unbounded by default) is what `wait_for_ready`
-// and `get_iopub_msg` block on -- there is no separate hard-coded fallback
-// here. On a Rust-side chunk timeout, subprocess.rs sends SIGTERM before
+// SubprocessSession was given (unbounded by default) limits both the kernel's
+// start and the wait for its messages -- there is no separate hard-coded
+// fallback here. The bridge gives up earlier only when the kernel process is
+// gone, or has replied without its last messages arriving. On a Rust-side chunk timeout, subprocess.rs sends SIGTERM before
 // SIGKILL; the bridge installs a SIGTERM handler that shuts down every
 // kernel it started, so a slow-starting kernel does not get orphaned.
 
@@ -21,7 +22,8 @@ use crate::utils::process;
 use crate::utils::tools;
 
 const JUPYTER_BRIDGE: &str = r#"
-import sys, traceback, re, json, signal, subprocess
+import sys, traceback, re, json, signal, subprocess, time
+from queue import Empty
 
 try:
     from jupyter_client import KernelManager
@@ -109,7 +111,7 @@ def _kernel_stdout():
     except Exception:
         return subprocess.DEVNULL
 
-def _get_kernel(kernel_name, timeout):
+def _get_kernel(kernel_name, timeout, retry=True):
     actual = _resolve_kernel_name(kernel_name)
     if actual not in _managers:
         km = KernelManager(kernel_name=actual)
@@ -133,6 +135,7 @@ def _get_kernel(kernel_name, timeout):
         try:
             kc.wait_for_ready(timeout=timeout)
         except Exception:
+            died = not km.is_alive()
             del _managers[actual]
             try:
                 kc.stop_channels()
@@ -142,23 +145,50 @@ def _get_kernel(kernel_name, timeout):
                 km.shutdown_kernel(now=True)
             except Exception:
                 pass
+            if died and retry:
+                # Jupyter picks free ports before the kernel opens them, so
+                # another program can take one in between.
+                return _get_kernel(kernel_name, timeout, retry=False)
             raise
     return _managers[actual]
 
-def _execute(kc, code, sentinel, timeout):
+def _replied(kc, msg_id):
+    """Whether the kernel has answered this request on the shell channel."""
+    try:
+        while True:
+            if kc.get_shell_msg(timeout=0)["parent_header"].get("msg_id") == msg_id:
+                return True
+    except Empty:
+        return False
+
+def _execute(km, kc, code, sentinel, timeout):
     sep = sentinel + "_SEP"
     parts = [sentinel + "_SOURCE:" + code]
     published = _published_displays.setdefault(kc, set())
     displays = {}
     pending_clear = False
     msg_id = kc.execute(code, store_history=True)
+    replied = False
+    last_message = time.monotonic()
 
+    # A chunk may run silently for as long as it likes. Only stop waiting when
+    # the kernel can no longer send the message that ends the chunk.
     while True:
         try:
-            msg = kc.get_iopub_msg(timeout=timeout)
-        except Exception as exc:
-            parts.append(f"{sentinel}_ERROR:kernel timeout: {exc}")
-            break
+            msg = kc.get_iopub_msg(timeout=5 if replied else 1)
+        except Empty:
+            if replied:
+                parts.append(f"{sentinel}_ERROR:the Jupyter kernel finished, but some of its output was lost")
+                break
+            replied = _replied(kc, msg_id)
+            if not replied and not km.is_alive():
+                parts.append(f"{sentinel}_ERROR:the Jupyter kernel stopped before the chunk finished")
+                break
+            if timeout is not None and time.monotonic() - last_message > timeout:
+                parts.append(f"{sentinel}_ERROR:kernel timeout: no message for {timeout:g} seconds")
+                break
+            continue
+        last_message = time.monotonic()
 
         if msg["parent_header"].get("msg_id") != msg_id:
             continue
@@ -272,7 +302,7 @@ def _main():
 
         try:
             km, kc = _get_kernel(kernel_name, timeout)
-            result = _execute(kc, code, sentinel, timeout)
+            result = _execute(km, kc, code, sentinel, timeout)
         except NoSuchKernel:
             sep = sentinel + "_SEP"
             result = (sentinel + "_SOURCE:" + code + "\n" + sep + "\n"

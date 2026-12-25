@@ -99,7 +99,10 @@ success only: that drops the one line that explains the error.
 There is exactly one timeout, owned by `SubprocessSession`
 (`subprocess.rs`): unbounded by default, or whatever duration the `--timeout`
 CLI flag set. No engine may invent its own fallback (a Jupyter-specific hard
-30s ceiling is a bug, not a feature). On timeout the subprocess is asked to
+30s ceiling is a bug, not a feature). A session that waits on something else
+must notice when that can no longer answer: the Jupyter bridge reports an
+error when a kernel stops during a chunk, or replies without its last
+messages arriving. On timeout the subprocess is asked to
 exit gracefully first (SIGTERM on unix, so a bridge process can shut down
 anything it manages, e.g. Jupyter kernels), then killed outright if it does
 not exit within a short grace period. Either way the session is marked dead
