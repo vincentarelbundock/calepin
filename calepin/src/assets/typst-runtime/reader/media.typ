@@ -13,13 +13,14 @@
   keys.find(key => key in data and not (web and key == "application/pdf"))
 }
 
+// `text` is a string or the same text as bytes.
 #let source(mime, text, web) = {
   if mime == "image/svg+xml" {
     return if web { "data:image/svg+xml;base64," + codec.encode(text) } else { bytes(text) }
   }
   // The decoder checks the image. HTML receives the text as it is.
   if not web { return codec.decode(text) }
-  let payload = text.replace(regex("[ \\t\\r\\n]+"), "")
+  let payload = str(text).replace(regex("[ \\t\\r\\n]+"), "")
   assert(payload != "" and calc.rem(payload.len(), 4) == 0 and
     payload.match(regex("^[A-Za-z0-9+/]+={0,2}$")) != none, message: "Invalid base64 image")
   "data:" + mime + ";base64," + payload

@@ -46,7 +46,6 @@ aarch64-apple-darwin = "macos-15"
 
 [profile.reader]
 inherits = "release"
-opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true

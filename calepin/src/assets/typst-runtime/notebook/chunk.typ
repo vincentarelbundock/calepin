@@ -390,7 +390,7 @@
       let show-echo = options.at("echo") == true
       let results-mode = options.at("results")
       label-step
-      [#metadata((label: label, page: here().page())) <calepin-page>]
+      [#metadata(label) <calepin-page>]
 
       // Stash the resolved display options so a `#calepin.results(label)` call
       // placed elsewhere can render this chunk with identical settings. Only the

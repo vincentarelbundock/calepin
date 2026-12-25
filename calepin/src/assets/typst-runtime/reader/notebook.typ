@@ -68,7 +68,8 @@
 
 #let data(book, key, index: 0, mime: "application/json") = {
   let item = _at(_outputs(book, key), index, key)
-  _data(item.at("data", default: (:)), mime)
+  let value = _data(item.at("data", default: (:)), mime)
+  if type(value) == bytes { str(value) } else { value }
 }
 
 #let _preferred(output) = output.metadata.at("calepin_mime", default: none)

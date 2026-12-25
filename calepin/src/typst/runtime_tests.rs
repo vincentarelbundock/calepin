@@ -92,7 +92,15 @@ fn managed_typst_items_match_the_notebook_reader() {
 #let summary = _result-chunk("fit", config: config)
 #assert("items" not in summary)
 #assert(_result-chunk("absent", config: config) == none)
-#metadata(_result-chunk("fit", config: config, render: true)) <probe>"#,
+// Figures are bytes inside the library.
+#let readable(value) = {
+  if type(value) == bytes { return str(value) }
+  if type(value) != dictionary { return value }
+  for (key, item) in value { value.insert(key, readable(item)) }
+  value
+}
+#let chunk = _result-chunk("fit", config: config, render: true)
+#metadata((..chunk, items: chunk.items.map(readable))) <probe>"#,
     )
     .unwrap();
     let actual: serde_json::Value =

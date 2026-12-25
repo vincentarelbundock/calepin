@@ -238,6 +238,30 @@ Stored #context calepin.store.get("n"), inline #calepin.inline("python", `n + 1`
         self.command("typst", "compile", "paper.typ", "typst.pdf")
         self.assertIn("shown unevaluated", " ".join(words("typst.pdf")))
 
+    def test_measured_text_uses_the_fonts_of_the_document(self):
+        def fonts(*args):
+            return set(self.command("typst", "fonts", *args).splitlines())
+
+        installed = sorted(fonts() - fonts("--ignore-system-fonts"))
+        if not installed:
+            self.skipTest("no system fonts")
+        font = next((f for f in installed if "Sans" in f), installed[0])
+        measure = "calc.round(measure[A piece of text].width.pt(), digits: 1)"
+        (self.root / "part.typ").write_text(
+            f"""#import "/.calepin/calepin.typ" as calepin
+#context calepin.chunk("python", echo: false, raw(
+  "print('chunk', " + str({measure}) + ")"))
+#context [page #{measure}]
+"""
+        )
+        paper = self.root / "paper.typ"
+        paper.write_text(f'#set text(font: "{font}")\n#include "part.typ"\n')
+        self.command(CLI, "compile", "paper.typ")
+        words = self.command("pdftotext", "paper.pdf", "-").split()
+        self.assertEqual(
+            words[words.index("chunk") + 1], words[words.index("page") + 1]
+        )
+
     def test_image_outputs_are_not_execution_inputs(self):
         (
             self.root / "paper.typ"

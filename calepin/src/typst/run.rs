@@ -121,7 +121,7 @@ pub(super) fn strip_ansi_codes(line: &str) -> String {
     out
 }
 
-fn run_typst_output(
+pub(super) fn run_typst_output(
     typst: &Path,
     action: &str,
     args: &[OsString],

@@ -13,6 +13,18 @@
   ("", ..value).join()
 }
 
+// Figures as bytes. Typst hashes a string again each time it is passed on, which
+// takes longer than drawing the figure, but remembers the hash of bytes.
+#let _figures(output) = {
+  if type(output) != dictionary { return output }
+  let data = output.at("data", default: none)
+  if type(data) != dictionary { return output }
+  for mime in media.formats.keys() {
+    if mime in data { output.data.insert(mime, bytes(lines(data.at(mime)))) }
+  }
+  output
+}
+
 // Call this with bytes, not with a parsed notebook. Typst remembers the hash of
 // bytes, so all callers share one parsed copy without comparing its figures.
 #let parse(raw) = {
@@ -35,6 +47,7 @@
     assert(type(cell.at("outputs", default: none)) == array,
       message: "Missing outputs for code cell " + str(index))
     cell.source = lines(cell.at("source", default: none))
+    cell.outputs = cell.outputs.map(_figures)
     let id = cell.at("id", default: none)
     if type(id) == str {
       assert(id not in ids, message: "Duplicate notebook cell ID " + id)
@@ -82,7 +95,7 @@
     assert(kind in ("display_data", "execute_result"), message: "Unknown notebook output " + repr(kind))
     assert(type(saved.at("data", default: none)) == dictionary, message: "Expected a MIME bundle")
     for (mime, value) in saved.data {
-      if type(value) != str and (mime.starts-with("text/") or mime in media.formats) {
+      if type(value) != str and mime.starts-with("text/") {
         saved.data.insert(mime, lines(value))
       }
     }
