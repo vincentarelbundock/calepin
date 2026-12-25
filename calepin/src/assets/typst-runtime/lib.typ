@@ -111,7 +111,7 @@
   let config = runtimeconfig._runtime-config()
   let results = config.at("results", default: none)
   if generation != none and results not in (none, "") {
-    if _read-results(results).generation != generation {
+    if _read-results(results).metadata.calepin.at("generation", default: none) != generation {
       panic("Calepin results changed while this render was starting; Typst will retry with the completed build")
     }
   }

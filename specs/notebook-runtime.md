@@ -57,9 +57,9 @@ See the [reader reference](../calepin/src/assets/typst-runtime/reader/README.md)
 
 ## Shared reader
 
-When rendering its own results, Calepin uses Typst’s native JSON reader and indexes cells by label. Generation checks, store lookups and source previews share that index. The runtime reconstructs presentation items only for outputs it renders, including results requested elsewhere with `calepin.results`. Hidden outputs stay in the notebook. This avoids retaining another copy of the full notebook in WebAssembly during watch updates.
+One Typst file, `reader/record.typ`, parses every notebook, both for `calepin.notebook` and for the results of the document itself. It uses Typst's native JSON reader and indexes the code cells by ID and label. It takes the notebook as bytes, because Typst remembers their hash: all chunks, generation checks, store lookups and source previews share one parsed copy. Outputs are checked and prepared only when they are displayed, including results requested elsewhere with `calepin.results`. Hidden outputs stay in the notebook.
 
-The [reader crate](../calepin-reader) is the source of the WebAssembly binary behind `calepin.notebook`. It is not published on its own, and the CLI does not link to it. The plugin indexes each notebook once and returns descriptors, individual outputs and image bytes on demand. Typst owns layout and rendering. It never runs user code.
+A small WebAssembly plugin does what Typst cannot: it decodes and encodes base64, and cleans up text written for a terminal. Its source is the [reader crate](../calepin-reader), which is not published on its own. The CLI does not link to it.
 
 Labels, engines and options come from `metadata.calepin`. Kernel, location and unknown metadata stay accessible. Unknown extension versions fall back to standard Jupyter display. The managed Calepin runtime requires its own schema.
 
@@ -101,7 +101,7 @@ The managed runtime reconstructs statement ordering and relocation from this map
 
 The standalone reader renders code in a block containing inline raw text. This keeps imported source outside Calepin's executable fence query. Output text, Typst markup and Markdown are literal. The reader does not evaluate input code, follow saved paths, inject notebook HTML or run widgets. Use static alternatives for rich displays requiring browser scripts. A supplied notebook is a snapshot and makes no freshness claim about an adjacent source file.
 
-Choose the preferred supported image first, then SVG, PNG, JPEG and paged PDF. HTML uses data URLs and skips PDF. A PDF-only image requires another representation for HTML. Paged output passes SVG bytes directly to Typst and decodes binary formats with the shared reader plugin. Image decoding is lazy. Large notebooks still incur JSON parsing cost.
+Choose the preferred supported image first, then SVG, PNG, JPEG and paged PDF. HTML uses data URLs and skips PDF. A PDF-only image requires another representation for HTML. Paged output passes SVG bytes directly to Typst and decodes binary formats with the plugin. Image decoding is lazy. Large notebooks still incur JSON parsing cost.
 
 Calepin saves the first visible figure of each document as `thumbnail.svg`, `.png` or `.jpg` and lists it as `thumbnail` in `calepin.pages()`. It also names the file in a small `results.json`, because every `blog.typ` created by 0.0.67 or earlier looks for a figure there. That file holds no results. Listing thumbnails skip cells with hidden results. The notebook still contains those outputs.
 

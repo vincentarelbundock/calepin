@@ -2,7 +2,7 @@
 name = "calepin-reader"
 version = "0.1.0"
 edition = "2021"
-description = "Source of the WebAssembly behind calepin.notebook. Not a separate product."
+description = "Base64 and terminal text for the Calepin Typst library, as WebAssembly. Not a separate product."
 publish = false
 license = "MIT"
 repository = "https://github.com/vincentarelbundock/calepin"
@@ -12,7 +12,6 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 base64 = "0.22"
-serde_json = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-minimal-protocol = "0.2.1"

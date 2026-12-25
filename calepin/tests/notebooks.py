@@ -941,6 +941,50 @@ SVG('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="10"/>')
         self.shared.write_text(json.dumps(book))
         self.read("#nb.code(b, 0)", "Expected an nbformat 4 notebook")
 
+    def test_reader_describes_calepin_cells(self):
+        cell = nbformat.v4.new_code_cell(
+            "x = 42\nx",
+            id="abc",
+            metadata={
+                "calepin": {
+                    "engine": "python",
+                    "label": "fit",
+                    "options": {"echo": False, "inline-output": True},
+                }
+            },
+        )
+        cell.source = cell.source.splitlines(keepends=True)
+        metadata = {"calepin": {"schema": 1, "store": {"x": 42}}}
+        book = {"nbformat": 4, "nbformat_minor": 5, "metadata": metadata}
+        book["cells"] = [cell]
+        self.shared.write_text(json.dumps(book))
+        self.read("""#for key in (0, "fit", (id: "abc")) {
+  let cell = nb.describe(b, key)
+  assert.eq((cell.label, cell.kind, cell.language), ("fit", "inline", "python"))
+  assert.eq(cell.options.echo, false)
+  assert.eq(nb.source(b, key), "x = 42\\nx")
+}
+#assert.eq((b.dialect, nb.value(b, "x")), ("calepin", 42))""")
+        # A record from an unknown future version is an ordinary notebook.
+        metadata["calepin"]["schema"] = 99
+        self.shared.write_text(json.dumps(book))
+        self.read("""#assert.eq((b.dialect, b.store), ("jupyter", (:)))
+#assert.eq(nb.describe(b, 0).label, none)""")
+
+    def test_malformed_notebooks_give_a_clear_error(self):
+        source = ["hello", 2]
+        cell = {"cell_type": "code", "metadata": {}, "source": source, "outputs": []}
+        for cells, error in [
+            ([None], "Unknown cell type"),
+            ([cell], "Expected text or an array of lines"),
+            ([{**cell, "source": "", "outputs": None}], "Missing outputs"),
+            (None, "Expected an nbformat 4 notebook"),
+        ]:
+            with self.subTest(error=error):
+                book = {"nbformat": 4, "metadata": {}, "cells": cells}
+                self.shared.write_text(json.dumps(book))
+                self.read("#nb.code(b, 0)", error)
+
 
 if __name__ == "__main__":
     unittest.main()

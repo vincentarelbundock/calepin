@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::typst::paths::ENTRY_FILE_NAMES;
 
-/// Version of `metadata.calepin`. `core/results.typ` and `calepin-reader`
-/// check the same number.
+/// Version of `metadata.calepin`. `reader/record.typ` checks the same number.
 pub const RESULT_SCHEMA_VERSION: u8 = 1;
 pub const DEFAULT_FIG_DEVICE_FORMAT: &str = "svg";
 pub const DEFAULT_FIG_DEVICE_DPI: u32 = 150;

@@ -1,29 +1,50 @@
 // A read-only view. No notebook content is evaluated as Typst or HTML.
 #import "media.typ"
-#import "codec.typ": reader
+#import "codec.typ"
+#import "record.typ"
 
-#let _query(book, op, key) = json(book.module.query(
-  bytes(json.encode((op: op, key: key))),
-))
-
-// The transition owns a private snapshot. Ordinary queries never mutate it.
 #let load(document) = {
   let raw = if type(document) == bytes { document } else { bytes(json.encode(document)) }
-  let book = (module: plugin.transition(reader.init, raw))
-  book + _query(book, "info", none)
+  let book = record.parse(raw)
+  (raw: raw, dialect: book.dialect, store: book.store)
 }
 
 // Call with path("file.ipynb") for paths relative to the importing document.
 #let open(file) = load(read(file, encoding: none))
-#let metadata(book, key: none) = if key == none { _query(book, "metadata", none) } else { _query(book, "cell_metadata", key) }
-#let list(book) = _query(book, "list", none)
-#let describe(book, key) = _query(book, "describe", key)
-#let source(book, key) = _query(book, "source", key)
+#let metadata(book, key: none) = {
+  if key == none { record.parse(book.raw).metadata } else { record.find(book.raw, key).metadata }
+}
+#let source(book, key) = record.find(book.raw, key).source
+#let _outputs(book, key) = record.find(book.raw, key).outputs.map(record.output)
+
+#let _describe(book, cell) = {
+  let field(from, key) = if type(from) == dictionary { from.at(key, default: none) }
+  let about = record.parse(book.raw).metadata
+  let language = field(field(about, "language_info"), "name")
+  if type(language) != str { language = field(field(about, "kernelspec"), "language") }
+  let description = (
+    index: cell.index, position: cell.position, id: cell.at("id", default: none),
+    execution_count: cell.at("execution_count", default: none), kind: "cell",
+    language: language, engine: none, label: none, status: none, options: (:),
+    outputs: cell.outputs.len(),
+  )
+  let details = cell.metadata.at("calepin", default: none)
+  if book.dialect == "calepin" and type(details) == dictionary {
+    for key in ("label", "engine", "status", "options", "crossref-labels") {
+      if key in details { description.insert(key, details.at(key)) }
+    }
+    description.language = description.engine
+    if field(description.options, "inline-output") == true { description.kind = "inline" }
+  }
+  description
+}
+#let list(book) = record.parse(book.raw).cells.map(cell => _describe(book, cell))
+#let describe(book, key) = _describe(book, record.find(book.raw, key))
 
 // Calepin queries raw.where(block: true) as executable fences. Put inline
 // raw text in an ordinary block so imported code is always inert.
 #let _literal(text, lang: none) = {
-  let clean = str(reader.plain(bytes(text)))
+  let clean = codec.plain(text)
   if clean.trim() != "" { block(raw(clean, block: false, lang: lang)) }
 }
 
@@ -46,17 +67,22 @@
 }
 
 #let data(book, key, index: 0, mime: "application/json") = {
-  let item = _at(_query(book, "outputs", key), index, key)
+  let item = _at(_outputs(book, key), index, key)
   _data(item.at("data", default: (:)), mime)
 }
 
+#let _preferred(output) = output.metadata.at("calepin_mime", default: none)
+
 #let image(book, key, index: 0, width: 100%, alt: none) = {
+  let images = _outputs(book, key).filter(output => {
+    "data" in output and media.select(output.data, false) != none
+  })
+  let output = _at(images, index, key)
   context {
     let web = target() == "html"
-    let frame = book.module.image(bytes(json.encode((key: key, index: index, web: web))))
-    let split = 1 + frame.at(0)
-    let mime = str(frame.slice(1, split))
-    media.render-bytes(mime, frame.slice(split), web, width, alt)
+    let mime = media.select(output.data, web, preferred: _preferred(output))
+    assert(mime != none, message: "PDF image needs a static HTML fallback")
+    media.render(mime, output.data.at(mime), web, width, alt)
   }
 }
 
@@ -68,9 +94,9 @@
       _literal(item.text)
     } else if kind == "error" {
       _literal(item.ename + ": " + item.evalue)
-    } else if kind in ("display_data", "execute_result") {
+    } else {
       let bundle = item.data
-      let selected = if mime != auto { mime } else { media.select(bundle, web, preferred: item.metadata.at("calepin_mime", default: none)) }
+      let selected = if mime != auto { mime } else { media.select(bundle, web, preferred: _preferred(item)) }
       let safe = ("text/plain", "application/json", "text/x-typst", "text/markdown")
       if selected == none { selected = safe.find(k => k in bundle) }
       assert(selected != none and (selected in safe or selected in media.formats),
@@ -82,12 +108,12 @@
       } else {
         _literal(if selected == "application/json" { repr(v) } else { v })
       }
-    } else { panic("Unknown notebook output " + kind) }
+    }
   }
 }
 
 #let output(book, key, index: auto, mime: auto) = {
-  let items = _query(book, "outputs", key)
+  let items = _outputs(book, key)
   assert(index != auto or mime == auto, message: "Specify an output index for a MIME override")
   if index != auto { items = (_at(items, index, key),) }
   context _render(items, mime, key, target() == "html")

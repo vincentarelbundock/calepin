@@ -6,8 +6,9 @@ This is the Calepin library. The CLI copies it to `.calepin/runtime/`, and
 writes its own version of that file into a project. Modules must import what they
 depend on; imports in `lib.typ` do not share scope across modules.
 
-The `reader/` directory holds `calepin.notebook`, which reads saved notebooks and supplies shared MIME selection
-and binary decoding. The CLI bundles the shared Rust reader as WASM alongside the Typst modules.
+The `reader/` directory holds `calepin.notebook`. Its `record.typ` parses notebooks for
+the whole library and `media.typ` chooses and displays images. `codec.typ` wraps
+`reader.wasm`, which handles base64 and terminal text.
 
 1. Generated syntax theme prelude
    - Syntax highlighting themes for input/output code blocks, generated from
