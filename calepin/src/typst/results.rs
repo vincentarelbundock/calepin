@@ -71,7 +71,7 @@ fn encode_outputs(items: Vec<ResultItem>, metadata: &mut Value) -> Vec<Value> {
 
 #[cfg(test)]
 pub fn build_results_document(input: &Path, chunks: Vec<ChunkResultDocument>) -> Result<Value> {
-    Ok(build_results_document_with_store(input, chunks, Map::new())?.0)
+    Ok(build_results_document_with_store(input, chunks, Map::new(), &Map::new())?.0)
 }
 
 /// Name the contents of a record after their hash. An entry file carries the
@@ -83,11 +83,30 @@ fn stamp_generation(record: &mut Value) -> Result<String> {
     Ok(generation)
 }
 
+// Initializers cannot be overwritten by chunks. Compare against the completed
+// store unless a CLI override won. A dotted override can replace one field
+// without replacing its siblings. Do not export the values it replaced.
+fn initializer_keys(initializers: &Map<String, Value>, store: &Value) -> Value {
+    let mut keys = Map::new();
+    for (key, value) in initializers {
+        let check = match (value, store.get(key)) {
+            (_, Some(saved)) if saved == value => Value::Bool(true),
+            (Value::Object(fields), Some(saved @ Value::Object(_))) => {
+                initializer_keys(fields, saved)
+            }
+            _ => Value::Bool(false),
+        };
+        keys.insert(key.clone(), check);
+    }
+    Value::Object(keys)
+}
+
 /// The notebook of these results, and its generation.
 pub fn build_results_document_with_store(
     input: &Path,
     chunks: Vec<ChunkResultDocument>,
     store: Map<String, Value>,
+    initializers: &Map<String, Value>,
 ) -> Result<(Value, String)> {
     let mut ids = HashSet::new();
     let mut cells = Vec::with_capacity(chunks.len());
@@ -103,6 +122,7 @@ pub fn build_results_document_with_store(
             "label": chunk.label,
             "engine": chunk.engine,
             "eval": chunk.eval,
+            "preview-inputs": chunk.preview_inputs,
             "status": chunk.status,
             "options": chunk.display_options,
             "crossref-labels": chunk.crossref_labels
@@ -131,6 +151,8 @@ pub fn build_results_document_with_store(
         }}
     });
     record["cells"] = Value::Array(cells);
+    let metadata = &mut record["metadata"]["calepin"];
+    metadata["initializers"] = initializer_keys(initializers, &metadata["store"]);
     let generation = stamp_generation(&mut record)?;
     Ok((record, generation))
 }
@@ -271,12 +293,20 @@ pub fn write_record(layout: &LayoutPaths, bytes: &[u8]) -> Result<()> {
     write_listing_files(layout, &serde_json::from_slice(bytes)?)
 }
 
-/// Apply the chunks' current display options to a verified record.
+/// Refresh display options and plain Typst input checks on a verified record.
 ///
 /// Returns the new record and its generation, or `None` when nothing changed.
-pub fn updated_record(bytes: &[u8], chunks: &[ChunkSpec]) -> Result<Option<(Vec<u8>, String)>> {
+pub fn updated_record(
+    bytes: &[u8],
+    chunks: &[ChunkSpec],
+    initializers: &Map<String, Value>,
+) -> Result<Option<(Vec<u8>, String)>> {
     let mut document: Value =
         serde_json::from_slice(bytes).context("failed to parse cached results")?;
+    let metadata = &mut document["metadata"]["calepin"];
+    let keys = initializer_keys(initializers, &metadata["store"]);
+    let mut changed = metadata["initializers"] != keys;
+    metadata["initializers"] = keys;
     let cells = document["cells"]
         .as_array_mut()
         .context("missing notebook cells")?;
@@ -284,7 +314,6 @@ pub fn updated_record(bytes: &[u8], chunks: &[ChunkSpec]) -> Result<Option<(Vec<
         cells.len() == chunks.len(),
         "cached notebook has a different number of cells"
     );
-    let mut changed = false;
     for (cell, chunk) in cells.iter_mut().zip(chunks) {
         let meta = &mut cell["metadata"]["calepin"];
         ensure!(
@@ -294,7 +323,13 @@ pub fn updated_record(bytes: &[u8], chunks: &[ChunkSpec]) -> Result<Option<(Vec<
         );
         let options = serde_json::to_value(&chunk.display_options)?;
         let labels = serde_json::to_value(&chunk.crossref_labels)?;
-        if meta["options"] != options || meta["crossref-labels"] != labels {
+        if meta["options"] != options
+            || meta["crossref-labels"] != labels
+            || meta["eval"] != chunk.exec_options.eval
+            || meta["preview-inputs"] != chunk.preview_inputs
+        {
+            meta["eval"] = Value::Bool(chunk.exec_options.eval);
+            meta["preview-inputs"] = chunk.preview_inputs.clone();
             meta["options"] = options;
             meta["crossref-labels"] = labels;
             changed = true;
@@ -328,6 +363,7 @@ mod tests {
             engine: EngineName::Python,
             source: "print(42)".into(),
             eval: true,
+            preview_inputs: Value::Null,
             status: ChunkStatus::Ok,
             display_options: display_options(ResultsMode::Render),
             crossref_labels: vec![],
@@ -356,7 +392,9 @@ mod tests {
         let mut current = chunk(label, "print(42)", ResultsMode::Render);
         current.display_options.echo = false;
         let saved = serde_json::to_vec(&record).unwrap();
-        let (bytes, _) = updated_record(&saved, &[current]).unwrap().unwrap();
+        let (bytes, _) = updated_record(&saved, &[current], &Map::new())
+            .unwrap()
+            .unwrap();
         let updated: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(updated["cells"][0]["id"], cell["id"]);
         assert_eq!(updated["cells"][0]["outputs"], cell["outputs"]);
@@ -364,7 +402,7 @@ mod tests {
             updated["cells"][0]["metadata"]["calepin"]["options"]["echo"],
             false
         );
-        assert!(updated_record(&saved, &[]).is_err());
+        assert!(updated_record(&saved, &[], &Map::new()).is_err());
     }
 
     #[test]

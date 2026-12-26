@@ -9,12 +9,36 @@
 #import "render.typ": _render-results, _results-hidden
 
 
+// Use the same inputs in the query and in plain Typst. Keep execution
+// directives as text so we do not need a second parser for their values.
+// fig-width can determine the device width when it is not set explicitly.
+#let _preview-inputs(body, options) = {
+  let keys = ("eval", "error", "store-get", "store-set", "fig-width",
+    "fig-device-format", "fig-device-dpi", "fig-device-width",
+    "fig-device-height", "fig-device-aspect")
+  let inputs = (:)
+  for key in keys { inputs.insert(key, options.at(key)) }
+  let header = ()
+  for line in _raw-text(body).split("\n") {
+    let line = line.trim()
+    if not line.starts-with("#|") { break }
+    let directive = line.trim("#|", at: start).trim()
+    let key = directive.split(":").first().trim().replace(".", "-")
+    if key in keys or key in ("fig-format", "fig-dpi", "fig-asp", "out-width") {
+      header.push(directive)
+    }
+  }
+  inputs.insert("header", header)
+  inputs
+}
+
 #let _chunk-spec(body, engine, label, crossref-labels, options) = {
   let out = (
     body: body,
     engine: engine,
     label: label,
     "crossref-labels": crossref-labels,
+    "preview-inputs": _preview-inputs(body, _resolve-options-for(options)),
   )
   for key in _base-options.keys() {
     if key != "fenced-chunks" {
@@ -270,7 +294,7 @@
 #let _outdated-notice(inline: false) = {
   if not _fallback-warning() { return }
   _notice(inline: inline, if inline [outdated] else [
-    #strong[Outdated:] the document’s code no longer matches the saved results. Run `calepin compile`, then `calepin export --force`.
+    #strong[Outdated:] the document no longer matches the saved results. Run `calepin compile`, then `calepin export --force`.
   ])
 }
 
@@ -370,10 +394,9 @@
       } else {
         edited = chunk.source != code or stored-engine != current-engine
         if shared {
-          let flag = _qmd-header-flag(body, "eval")
-          let enabled = if flag == none { options.eval } else { flag }
-          let saved-eval = chunk.at("eval", default: chunk.status != "skipped")
-          if enabled == saved-eval and (not enabled or not edited) {
+          // Round-trip through JSON as the query does for Typst values like auto.
+          let inputs = json(bytes(json.encode(_preview-inputs(body, options))))
+          if inputs == chunk.at("preview-inputs", default: none) and (not chunk.eval or not edited) {
             matched-index = chunk.index
           } else {
             edited = true

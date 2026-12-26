@@ -35,7 +35,7 @@ The [library](../calepin/src/assets/typst-runtime) is a single set of Typst file
 #show: calepin.document.with(results: path("paper.ipynb"))
 ```
 
-Write that file with `calepin export paper.typ`. The document then shows the same figures, outputs and stored values with `typst compile paper.typ`, on a computer without Calepin, Python or R. Plain Typst checks the ordered chunk labels, evaluation flags, and the engine and source of enabled chunks against the export. A mismatch hides all saved outputs, including inline and relocated results, and makes store reads fail. Without `results`, chunks appear as listings with a notice, and references to their figures still resolve. In plain Typst, `calepin.store.get` needs a `context`. Under Calepin, the results of the current build always win over `results`.
+Write that file with `calepin export paper.typ`. The document then shows the same figures, outputs and stored values with `typst compile paper.typ`, on a computer without Calepin, Python or R. Plain Typst checks the ordered chunk labels, execution options, document store initializers, and the engine and source of enabled chunks against the export. It compares execution directives as text, so an equivalent change of spelling can also require a fresh export. It cannot check external files or changes to CLI arguments. A mismatch hides all saved outputs, including inline and relocated results, and makes store reads fail. Without `results`, chunks appear as listings with a notice, and references to their figures still resolve. In plain Typst, `calepin.store.get` needs a `context`. Under Calepin, the results of the current build always win over `results`.
 
 `calepin` is the only package published to Typst Universe. Version 0.2.0 is not published yet. The CLI uses its own copy of the library whatever version a document imports, so a fix in the library reaches CLI users without a new package version. To try the package with plain Typst, run the following from the repository root.
 
@@ -69,11 +69,11 @@ Write [nbformat 4.5](https://nbformat.readthedocs.io/en/latest/format_descriptio
 
 | Location | Contents |
 |---|---|
-| `metadata.calepin` | Extension schema 1, CLI version, root-relative input, generation (a hash of the record) and completed store |
+| `metadata.calepin` | Extension schema 1, CLI version, root-relative input, generation (a hash of the record), completed store and initializer checks |
 | `cells` | One code cell per resolved chunk in order, including skipped and unavailable chunks |
 | `cell.id` | `cp-` and the first 32 lowercase hex digits of SHA-256 of the UTF-8 label. Duplicate IDs fail publication. |
 | `cell.source` | Canonical executable source |
-| `cell.metadata.calepin` | Label, engine, evaluation flag, status, resolved display options, cross-reference labels and optional ordered events |
+| `cell.metadata.calepin` | Label, engine, evaluation flag, preview inputs, status, resolved display options, cross-reference labels and optional ordered events |
 | `cell.outputs` | Standard streams, errors, display data and expression results |
 | `output.metadata.calepin_mime` | Optional preferred image MIME for a rich bundle |
 | `execution_count` | Kernel count when available from an expression result, otherwise null |
@@ -83,6 +83,8 @@ Source and multiline text are written as strings. The generic reader also joins 
 Calepin saves the final state of Jupyter displays after clears and updates within a chunk. If a later chunk updates a display from an earlier chunk, compilation stops. Keep the display and its updates in the same chunk.
 
 ### Statement interleaving
+
+For shared documents, `metadata.calepin.initializers` lists keys declared by the document. A true value means the declaration must match the saved store. A false value marks a value replaced by a command line override. A dictionary applies the same checks to individual fields. Each cell's `preview-inputs` records execution settings and the relevant fence directives. Plain Typst treats exports missing these checks as outdated. Repeating `calepin export` refreshes the checks on a valid cache hit.
 
 A cell with source segments or diagnostics has `metadata.calepin.events`. Each source segment carries exact text. Other events refer to zero-based output positions in order. A warning or message is stored as a standard stderr stream with its severity on the referring event.
 

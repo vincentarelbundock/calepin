@@ -60,7 +60,7 @@
 
 #let set_(key, value) = {
   _validate-key(key, "calepin.store.set")
-  if _is-query() {
+  if _is-query() or not _is-managed() {
     [#metadata((key: key, value: value)) <calepin-store-initializer>]
   }
 }

@@ -148,7 +148,8 @@ fn is_whitespace_node(node: &Value) -> bool {
         .is_some_and(|s| s.trim().is_empty())
 }
 
-const BASE_CHUNK_KEYS: [&str; 8] = [
+const BASE_CHUNK_KEYS: [&str; 9] = [
+    "preview-inputs",
     "body",
     "code",
     "crossref-labels",

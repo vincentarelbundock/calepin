@@ -90,6 +90,7 @@ fn parse_chunk_metadata(
         code,
         script,
         exec_options,
+        preview_inputs: value["preview-inputs"].clone(),
         display_options,
         ordinal,
         crossref_labels,

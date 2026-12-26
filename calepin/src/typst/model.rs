@@ -285,6 +285,9 @@ pub struct ChunkSpec {
     #[serde(default)]
     pub script: ScriptDestination,
     pub exec_options: ExecOptions,
+    // Inputs as seen by Typst, before Rust parses fence directives.
+    #[serde(default)]
+    pub preview_inputs: Value,
     pub display_options: DisplayOptions,
     pub ordinal: usize,
     #[serde(default)]
@@ -523,6 +526,7 @@ pub struct ChunkResultDocument {
     pub engine: EngineName,
     pub source: String,
     pub eval: bool,
+    pub preview_inputs: Value,
     pub status: ChunkStatus,
     pub display_options: DisplayOptions,
     pub items: Vec<ResultItem>,
@@ -633,6 +637,7 @@ mod tests {
             engine: EngineName::R,
             source: "plot(x)".to_string(),
             eval: true,
+            preview_inputs: Value::Null,
             status: ChunkStatus::Ok,
             display_options: serde_json::from_str(
                 r#"{"echo":true,"results":"render","warning":true,

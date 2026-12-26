@@ -387,6 +387,83 @@ Value #context calepin.store.get("x")
         self.command("typst", "compile", "paper.typ")
         self.assertEqual(self.words(), ["Value", "3"])
 
+        for change in [
+            'set_("x", 4)',
+            'set_("y", 3)',
+            'set_("x", 3)\n#calepin.store.set_("y", 4)',
+        ]:
+            with self.subTest(change=change):
+                paper.write_text(source.replace('set("x", 3)', change))
+                self.command("typst", "compile", "paper.typ", error="Outdated Calepin store")
+        paper.write_text(source.replace('#calepin.store.set("x", 3)', ''))
+        self.command("typst", "compile", "paper.typ", error="Outdated Calepin store")
+
+    def test_shared_store_checks_siblings_of_overridden_values(self):
+        paper = self.root / "paper.typ"
+        source = """#import "@preview/calepin:0.2.0"
+#show: calepin.document.with(results: path("paper.ipynb"))
+#calepin.store.set_("params", (x: 3, y: "replaced"))
+Value #context calepin.store.get("params").at("x", default: none)
+"""
+        paper.write_text(source)
+        for command in ("compile", "export"):
+            self.command(CLI, command, "paper.typ", "--set", "store.params.y=5")
+        self.assertNotIn("replaced", (self.root / "paper.ipynb").read_text())
+        self.command("typst", "compile", "paper.typ")
+        self.assertEqual(self.words(), ["Value", "3"])
+        paper.write_text(source.replace("x: 3", "x: 4"))
+        self.command("typst", "compile", "paper.typ", error="Outdated Calepin store")
+
+    def test_shared_outputs_track_store_inputs_and_execution_options(self):
+        paper = self.root / "paper.typ"
+        source = """#import "@preview/calepin:0.2.0"
+#show: calepin.document.with(results: path("paper.ipynb"))
+#calepin.setup(echo: false, fig-device-dpi: 150)
+#calepin.store.set_("x", 3)
+```python
+#| store-get: x
+#| fig-format: svg
+print(2*x)
+```
+#calepin.chunk("python", store-set: "n", error: false, raw("n = 7"))
+"""
+        paper.write_text(source)
+        self.command(CLI, "compile", "paper.typ")
+        self.command(CLI, "export", "paper.typ")
+
+        def preview(text):
+            paper.write_text(text)
+            self.command("typst", "compile", "paper.typ")
+            return self.words()
+
+        self.assertEqual(preview(source), ["6"])
+        self.assertIn("6", preview(source.replace("echo: false", "echo: true")))
+        for old, new in [
+            ('"x", 3', '"x", 4'),
+            ("store-get: x", "store-get: y"),
+            ('store-set: "n"', 'store-set: "other"'),
+            ("error: false", "error: true"),
+            ("fig-format: svg", "fig-format: png"),
+            ("fig-device-dpi: 150", "fig-device-dpi: 300"),
+        ]:
+            with self.subTest(option=old):
+                words = preview(source.replace(old, new))
+                self.assertIn("Outdated:", words)
+                self.assertNotIn("6", words)
+
+        # An equivalent spelling reuses the cached outputs. Export must still
+        # refresh the header information that plain Typst compares.
+        renamed = source.replace("fig-format:", "fig-device-format:")
+        paper.write_text(renamed)
+        self.command(CLI, "export", "paper.typ", "--force")
+        self.assertEqual(preview(renamed), ["6"])
+
+        changed = source.replace('"x", 3', '"x", 4')
+        paper.write_text(changed)
+        self.command(CLI, "compile", "paper.typ")
+        self.command(CLI, "export", "paper.typ", "--force")
+        self.assertEqual(preview(changed), ["8"])
+
     def test_document_with_its_own_import_reads_its_own_store(self):
         for name in ["first", "second"]:
             (self.root / f"{name}.typ").write_text(

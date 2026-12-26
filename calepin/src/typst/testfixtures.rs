@@ -53,6 +53,7 @@ pub fn chunk(label: &str, code: &str, results: ResultsMode) -> ChunkSpec {
         code: code.to_string(),
         script: Default::default(),
         exec_options: exec_options(),
+        preview_inputs: serde_json::Value::Null,
         display_options: display_options(results),
         ordinal: 0,
         crossref_labels: vec![],

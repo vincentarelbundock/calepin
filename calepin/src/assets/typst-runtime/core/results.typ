@@ -23,8 +23,37 @@
   _matched.update(count => if count != none and count == index { count + 1 })
 }
 
+// A false flag marks an override. A partial override leaves the other
+// fields of a dictionary subject to the same check.
+#let _matches-input(check, saved, current) = {
+  if check == false { return true }
+  if type(current) != type(saved) { return false }
+  if check == true { return current == saved }
+  if type(current) != dictionary or current.len() != check.len() { return false }
+  for (key, field) in check {
+    if key not in current or not _matches-input(field, saved.at(key, default: none), current.at(key)) {
+      return false
+    }
+  }
+  true
+}
+
 #let _outdated(config) = {
-  config.at("shared", default: false) and _matched.final() != _results-document(config: config).cells.len()
+  if not config.at("shared", default: false) { return false }
+  let book = _results-document(config: config)
+  if _matched.final() != book.cells.len() { return true }
+
+  // A store initializer can affect any cell, even one before the declaration.
+  let expected = book.metadata.calepin.at("initializers", default: none)
+  if expected == none { return true }
+  let declarations = query(<calepin-store-initializer>)
+  if declarations.len() != expected.len() { return true }
+  for item in declarations {
+    let (key, value) = (item.value.key, item.value.value)
+    if key not in expected { return true }
+    if not _matches-input(expected.remove(key), book.store.at(key, default: none), value) { return true }
+  }
+  false
 }
 
 // Turn one saved output into the item the renderer expects.

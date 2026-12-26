@@ -186,7 +186,7 @@ pub fn refresh_cached_preprocess_output(mut plan: PreprocessPlan) -> Result<Prep
         .cached
         .take()
         .context("the saved results were not checked against this plan")?;
-    if let Some((bytes, generation)) = updated_record(&bytes, &plan.chunks)? {
+    if let Some((bytes, generation)) = updated_record(&bytes, &plan.chunks, &plan.initializers)? {
         write_record(&plan.layout, &bytes)?;
         manifest.record_hash = xxh3_64(&bytes);
         manifest.generation = generation;
@@ -224,7 +224,7 @@ pub fn export_snapshot(options: PreprocessOptions, target: &Path) -> Result<Vec<
     }
     let snapshot = validated_snapshot(&mut plan, CacheUse::Export)?.context(STALE_EXPORT)?;
     // Never reopen the live notebook. A watcher may already have replaced it.
-    let updated = updated_record(&snapshot.bytes, &plan.chunks)?;
+    let updated = updated_record(&snapshot.bytes, &plan.chunks, &plan.initializers)?;
     Ok(updated.map_or(snapshot.bytes, |(bytes, _)| bytes))
 }
 
@@ -970,6 +970,7 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         .map(|(result, chunk)| {
             let mut result = result
                 .context("chunk execution produced no result; this indicates a planner bug")?;
+            result.preview_inputs = chunk.preview_inputs.clone();
             result.display_options = chunk.display_options.clone();
             result.crossref_labels = chunk.crossref_labels.clone();
             Ok(result)
@@ -997,6 +998,7 @@ pub fn execute_preprocess_plan_with_chunk_progress(
         &plan.layout.input_rel,
         chunk_results,
         completed_store.clone(),
+        &plan.initializers,
     )?;
     // Publish results before the wrapper. The wrapper carries the same
     // generation and refuses to render against a mismatched results snapshot,
@@ -1754,6 +1756,7 @@ mod tests {
                 engine: chunk.engine.clone(),
                 source: chunk.code.clone(),
                 eval: chunk.exec_options.eval,
+                preview_inputs: chunk.preview_inputs.clone(),
                 status: crate::typst::model::ChunkStatus::Ok,
                 display_options: chunk.display_options.clone(),
                 items: Vec::new(),
@@ -1818,9 +1821,11 @@ mod tests {
             .unwrap();
         record["metadata"]["calepin"]["store"] = serde_json::json!({"private":"different build"});
         write_results(&plan.layout, &record).unwrap();
-        assert!(updated_record(&snapshot.bytes, &plan.chunks)
-            .unwrap()
-            .is_none());
+        assert!(
+            updated_record(&snapshot.bytes, &plan.chunks, &plan.initializers)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(xxh3_64(&snapshot.bytes), hash);
         assert_ne!(snapshot.bytes, fs::read(path).unwrap());
     }

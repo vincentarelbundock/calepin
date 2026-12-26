@@ -55,8 +55,9 @@ Python or R, or in the Typst web app. Import the package and name the notebook:
 `typst compile paper.typ` then shows the same figures, tables and numbers.
 `calepin compile` ignores the saved notebook and uses its own results.
 
-If you edit executable code, change its language, toggle evaluation, or add,
-remove or reorder chunks, plain Typst hides all saved outputs. It shows a notice
+Plain Typst hides all saved outputs if you change executable code, its language,
+execution options or store inputs in the document. Adding, removing or reordering
+chunks also hides all outputs. Typst shows a notice
 unless you set `#calepin.setup(fallback-warning: false)`. Reading a stored value
 stops compilation because the value may be outdated. Run `calepin compile paper.typ`
 and `calepin export paper.typ --force` to refresh the notebook.
