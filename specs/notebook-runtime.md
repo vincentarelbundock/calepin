@@ -35,7 +35,7 @@ The [library](../calepin/src/assets/typst-runtime) is a single set of Typst file
 #show: calepin.document.with(results: path("paper.ipynb"))
 ```
 
-Write that file with `calepin export paper.typ`. The document then shows the same figures, outputs and stored values with `typst compile paper.typ`, on a computer without Calepin, Python or R. A chunk whose code changed since the export shows no output. Without `results`, chunks appear as listings with a notice, and references to their figures still resolve. In plain Typst, `calepin.store.get` needs a `context`. Under Calepin, the results of the current build always win over `results`.
+Write that file with `calepin export paper.typ`. The document then shows the same figures, outputs and stored values with `typst compile paper.typ`, on a computer without Calepin, Python or R. Plain Typst checks the ordered chunk labels, evaluation flags, and the engine and source of enabled chunks against the export. A mismatch hides all saved outputs, including inline and relocated results, and makes store reads fail. Without `results`, chunks appear as listings with a notice, and references to their figures still resolve. In plain Typst, `calepin.store.get` needs a `context`. Under Calepin, the results of the current build always win over `results`.
 
 `calepin` is the only package published to Typst Universe. Version 0.2.0 is not published yet. The CLI uses its own copy of the library whatever version a document imports, so a fix in the library reaches CLI users without a new package version. To try the package with plain Typst, run the following from the repository root.
 
@@ -73,7 +73,7 @@ Write [nbformat 4.5](https://nbformat.readthedocs.io/en/latest/format_descriptio
 | `cells` | One code cell per resolved chunk in order, including skipped and unavailable chunks |
 | `cell.id` | `cp-` and the first 32 lowercase hex digits of SHA-256 of the UTF-8 label. Duplicate IDs fail publication. |
 | `cell.source` | Canonical executable source |
-| `cell.metadata.calepin` | Label, engine, status, resolved display options, cross-reference labels and optional ordered events |
+| `cell.metadata.calepin` | Label, engine, evaluation flag, status, resolved display options, cross-reference labels and optional ordered events |
 | `cell.outputs` | Standard streams, errors, display data and expression results |
 | `output.metadata.calepin_mime` | Optional preferred image MIME for a rich bundle |
 | `execution_count` | Kernel count when available from an expression result, otherwise null |

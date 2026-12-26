@@ -1,5 +1,5 @@
 #import "../core/config.typ": _context-config, _packaged
-#import "../core/results.typ": _result-chunk
+#import "../core/results.typ": _result-chunk, _check-cell, _outdated
 #import "../core/target.typ": _is-html, _is-managed, _is-query
 #import "chunk-support.typ": _derive-label, _disable-raw-chunk-transforms, _without-raw-chunk-transforms
 #import "chunk-support.typ": _raw-node, _raw-text, _relocate-opts, _sync-auto-label-counter
@@ -8,12 +8,6 @@
 #import "options.typ": _fallback-warning, _resolve-options-for
 #import "render.typ": _render-results, _results-hidden
 
-
-// Engines whose chunks do not depend on each other.
-#let _stateless-engines = ("mermaid", "tikz", "dot", "d2")
-
-// Engines with a chunk, before this place, that differs from the saved results.
-#let _changed-engines = state("calepin-changed-engines", ())
 
 #let _chunk-spec(body, engine, label, crossref-labels, options) = {
   let out = (
@@ -149,8 +143,7 @@
 }
 
 // A true or false directive of a fence header, such as `#| echo:`, or none.
-// Calepin parses the header on the Rust side and stores the result, so this is
-// only read when plain Typst meets a chunk that has changed since the last run.
+// Plain Typst needs the current evaluation flag even when the code is unchanged.
 #let _qmd-header-flag(body, key) = {
   let code = _raw-text(body)
   let code = if code.starts-with("\n") { code.slice(1) } else { code }
@@ -277,8 +270,7 @@
 #let _outdated-notice(inline: false) = {
   if not _fallback-warning() { return }
   _notice(inline: inline, if inline [outdated] else [
-    #strong[Outdated:] this code, or code before it, changed after the results
-    were saved. Run `calepin compile`, then `calepin export --force`.
+    #strong[Outdated:] the document’s code no longer matches the saved results. Run `calepin compile`, then `calepin export --force`.
   ])
 }
 
@@ -356,6 +348,42 @@
     } else {
       none
     }
+    let shared = runtime-config.at("shared", default: false)
+    let edited = chunk == none
+    let matched-index = none
+    if chunk != none {
+      // Typst splits dotted kernel names at the first dot.
+      let stored-engine = chunk.engine
+      let current-engine = engine
+      if stored-engine.starts-with(engine + ".") {
+        let suffix = stored-engine.slice(engine.len())
+        if code == suffix or code.starts-with(suffix + "\n") {
+          code = code.slice(calc.min(code.len(), suffix.len() + 1))
+          current-engine = stored-engine
+        }
+      }
+      if _is-managed() {
+        // Show the code that ran, once automatic labels have settled.
+        if chunk.source != "" and (not generated-label or auto-label-state.final() > 1) {
+          code = chunk.source
+        }
+      } else {
+        edited = chunk.source != code or stored-engine != current-engine
+        if shared {
+          let flag = _qmd-header-flag(body, "eval")
+          let enabled = if flag == none { options.eval } else { flag }
+          let saved-eval = chunk.at("eval", default: chunk.status != "skipped")
+          if enabled == saved-eval and (not enabled or not edited) {
+            matched-index = chunk.index
+          } else {
+            edited = true
+          }
+        }
+      }
+    }
+    if shared {
+      label-step += _check-cell(matched-index)
+    }
     // A fenced block names a language, which is not a promise that Calepin can
     // run it: anything outside the built-in engines is looked up as a Jupyter
     // kernel, and prose fences such as ```rust or ```json usually have none.
@@ -370,59 +398,9 @@
       // the fallbacks all style a raw element, so hand them the fence itself.
       fallback(_raw-node(body))
     } else {
-      // A plain Typst preview matches stored results to chunks by label, and
-      // an unlabeled chunk's label is its position: insert a chunk and every
-      // later `chunk-N` names a result computed from different code (#136).
-      // Each result records the source and engine that produced it, so a
-      // result whose source no longer matches this chunk is treated as not
-      // computed yet. Under Calepin the results are fresh (compile) or about to
-      // be refreshed (watch), so the check applies only to plain previews.
+      let stale = edited or _outdated(runtime-config)
       let saved = chunk
-      let stale = false
-      let changed = chunk == none
-      if chunk != none {
-        // Typst ends a fence's language tag at a dot, so in a plain preview
-        // ```julia-1.2 arrives as engine `julia-1` with `.2` as the first code
-        // line. The stored engine says what the tag really was.
-        let stored-engine = chunk.at("engine", default: engine)
-        let current-engine = engine
-        if stored-engine.starts-with(engine + ".") {
-          let suffix = stored-engine.slice(engine.len())
-          if code == suffix or code.starts-with(suffix + "\n") {
-            code = code.slice(calc.min(code.len(), suffix.len() + 1))
-            current-engine = stored-engine
-          }
-        }
-        let stored-source = chunk.at("source", default: "")
-        let differs = stored-source != code or stored-engine != current-engine
-        // In Typst's first layout pass every automatic label has the number 1,
-        // so a difference means nothing yet. Acting on it would lay out each
-        // chunk twice and use up the passes that Typst allows.
-        let numbered() = not generated-label or auto-label-state.final() > 1
-        if not _is-managed() {
-          stale = differs
-          changed = differs and chunk.at("status", default: "") != "skipped" and numbered()
-        } else if differs and stored-source != "" and numbered() {
-          // Always show the code that ran, even if this document builds the
-          // chunk differently now.
-          code = stored-source
-        }
-      }
-      // Python and R remember what earlier chunks did. Someone who edits a
-      // document that is shared with its results may never run it again, so
-      // hide the results that a changed chunk could affect. A project preview
-      // keeps them, because Calepin is about to replace them.
-      let shared = runtime-config.at("shared", default: false)
-      let edited = saved == none or stale
-      if shared and engine not in _stateless-engines {
-        if changed and not options.at("inline-output") {
-          label-step += _changed-engines.update(engines => engines + (engine,))
-        }
-        stale = stale or engine in _changed-engines.get()
-      }
-      if stale {
-        chunk = none
-      }
+      if stale { chunk = none }
       if not edited {
         let stored = saved.at("options", default: (:))
         for key in ("echo", "results", "results-location", "warning", "message") {

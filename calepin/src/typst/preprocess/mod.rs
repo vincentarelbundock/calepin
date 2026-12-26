@@ -1753,6 +1753,7 @@ mod tests {
                 label: chunk.label.clone(),
                 engine: chunk.engine.clone(),
                 source: chunk.code.clone(),
+                eval: chunk.exec_options.eval,
                 status: crate::typst::model::ChunkStatus::Ok,
                 display_options: chunk.display_options.clone(),
                 items: Vec::new(),

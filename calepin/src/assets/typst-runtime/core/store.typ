@@ -1,6 +1,6 @@
 #import "config.typ": _context-config
 #import "target.typ": _is-managed, _is-query
-#import "results.typ": _results-document
+#import "results.typ": _results-document, _outdated
 
 #let _validate-key(key, caller) = {
   if type(key) != str {
@@ -17,6 +17,8 @@
 #let _snapshot(config: none) = {
   // While Calepin builds, the values of that build always win.
   let runtime-config = _context-config(bound: if _is-managed() { none } else { config })
+  assert(not _outdated(runtime-config),
+    message: "Outdated Calepin store. Run `calepin compile`, then `calepin export --force`.")
   let store-path = runtime-config.at("store", default: none)
   if _is-query() and store-path != none and store-path != "" {
     json(store-path)

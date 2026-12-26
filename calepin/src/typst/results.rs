@@ -102,6 +102,7 @@ pub fn build_results_document_with_store(
         let mut metadata = json!({
             "label": chunk.label,
             "engine": chunk.engine,
+            "eval": chunk.eval,
             "status": chunk.status,
             "options": chunk.display_options,
             "crossref-labels": chunk.crossref_labels
@@ -326,6 +327,7 @@ mod tests {
             label: label.into(),
             engine: EngineName::Python,
             source: "print(42)".into(),
+            eval: true,
             status: ChunkStatus::Ok,
             display_options: display_options(ResultsMode::Render),
             crossref_labels: vec![],

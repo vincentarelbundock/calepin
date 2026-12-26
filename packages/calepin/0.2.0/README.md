@@ -44,7 +44,7 @@ Then name the file in the document:
 
 `typst compile paper.typ` now shows the same figures, tables and numbers, in PDF and in HTML. Calepin's theme is not applied, so code and output look plainer, unless the document sets their style itself.
 
-After you change code, run `calepin compile paper.typ` and `calepin export paper.typ --force` again. Until then, plain Typst shows a notice in place of the results of that chunk and of later chunks in the same language, because they could depend on the change.
+If you edit executable code, change its language, toggle evaluation, or add, remove or reorder chunks, plain Typst hides all saved outputs. Reading a stored value stops compilation because the value may be outdated. Run `calepin compile paper.typ` and `calepin export paper.typ --force` to refresh the notebook.
 
 To read a stored value, write `#context calepin.store.get("name")`. To set one, write `#calepin.store.set_("name", 1)`. Plain Typst does not accept `calepin.store.set`, because `set` is a keyword.
 

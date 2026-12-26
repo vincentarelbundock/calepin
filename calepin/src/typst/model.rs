@@ -522,6 +522,7 @@ pub struct ChunkResultDocument {
     pub label: String,
     pub engine: EngineName,
     pub source: String,
+    pub eval: bool,
     pub status: ChunkStatus,
     pub display_options: DisplayOptions,
     pub items: Vec<ResultItem>,
@@ -631,6 +632,7 @@ mod tests {
             label: "fig-x".to_string(),
             engine: EngineName::R,
             source: "plot(x)".to_string(),
+            eval: true,
             status: ChunkStatus::Ok,
             display_options: serde_json::from_str(
                 r#"{"echo":true,"results":"render","warning":true,

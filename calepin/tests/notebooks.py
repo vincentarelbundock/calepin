@@ -230,8 +230,8 @@ Stored #context calepin.store.get("n"), inline #calepin.inline("python", `n + 1`
         self.assertEqual(words("typst.pdf"), words("calepin.pdf"))
         # A result that belongs to other code is not shown.
         paper.write_text(paper.read_text().replace("6 * 7", "6 * 8"))
-        self.command("typst", "compile", "paper.typ", "typst.pdf")
-        self.assertNotIn("computed", words("typst.pdf"))
+        # A stored value can be used in arithmetic, so a notice cannot replace it.
+        self.command("typst", "compile", "paper.typ", error="Outdated Calepin store")
         # Without saved results the document still compiles and says why.
         plain = source.replace('.with(results: path("paper.ipynb"))', "")
         plain = plain.replace('#context calepin.store.get("n")', "nothing")
@@ -282,16 +282,49 @@ Inline: #calepin.inline("python", `len(x)`)
         paper.write_text(edited)
         notice = "Outdated: .*? --force."
         self.assertRegex(
-            text(), f"^{notice} another engine Moved: {notice} Inline: outdated$"
+            text(), f"^{notice} {notice} Moved: {notice} Inline: outdated$"
         )
         # The notices are optional. The outdated results stay hidden.
         paper.write_text(
             edited.replace("echo: false", "echo: false, fallback-warning: false")
         )
-        self.assertEqual(text(), "another engine Moved: Inline:")
+        self.assertEqual(text(), "Moved: Inline:")
         # Code that does not run has no results to miss.
         paper.write_text(source.replace("never", "ever"))
         self.assertNotIn("utdated", text())
+
+    def test_shared_results_require_the_entire_execution_sequence(self):
+        paper = self.root / "paper.typ"
+        header = """#import "@preview/calepin:0.2.0"
+#show: calepin.document.with(results: path("paper.ipynb"))
+#calepin.setup(echo: false)
+"""
+        setup = "```python\n#| label: setup\nx = 1\nprint(123)\n```\n"
+        adjust = "```python\n#| label: adjust\nx += 41\n```\n"
+        answer = "```python\n#| label: answer\nprint(x)\n```\n"
+        original = setup + adjust + answer
+        paper.write_text(header + original)
+        self.command(CLI, "compile", "paper.typ")
+        self.command(CLI, "export", "paper.typ")
+        shutil.rmtree(self.root / ".calepin")
+        paper.write_text(header + "Prose\n" + original)
+        self.command("typst", "compile", "paper.typ")
+        self.assertEqual(self.words(), ["Prose", "123", "42"])
+        for body in [
+            setup + answer,
+            setup + adjust,
+            setup + answer + adjust,
+            setup + adjust.replace("python", "r") + answer,
+            setup + adjust.replace("x +=", "#| eval: false\nx +=") + answer,
+            original + '#calepin.inline("python", `x`)',
+        ]:
+            with self.subTest(body=body):
+                paper.write_text(header + body)
+                self.command("typst", "compile", "paper.typ")
+                words = self.words()
+                self.assertIn("Outdated:", words)
+                self.assertNotIn("123", words)
+                self.assertNotIn("42", words)
 
     def test_plain_typst_makes_html(self):
         (self.root / "paper.typ").write_text("""#import "@preview/calepin:0.2.0"
@@ -316,6 +349,13 @@ _ = plt.plot([1, 3, 2])
             self.assertIn(expected, page)
         # Calepin replaces these stand-ins for colors, but it is not here.
         self.assertNotIn("color: #0000", page)
+        # A later addition also invalidates an earlier figure in HTML.
+        paper = self.root / "paper.typ"
+        paper.write_text(paper.read_text() + "```python\nx = 1\n```\n")
+        self.command("typst", "compile", "--features=html", "paper.typ", "paper.html")
+        page = (self.root / "paper.html").read_text()
+        self.assertIn("Outdated:", page)
+        self.assertNotIn("<img", page)
 
     def test_text_path_gives_a_clear_error(self):
         for call in [

@@ -15,6 +15,18 @@
   _read-results(file)
 }
 
+// Each chunk must occupy its original position. A mismatch stays invalid,
+// and comparing the final count also catches a deletion at the end.
+#let _matched = state("calepin-matched-cells", 0)
+
+#let _check-cell(index) = {
+  _matched.update(count => if count != none and count == index { count + 1 })
+}
+
+#let _outdated(config) = {
+  config.at("shared", default: false) and _matched.final() != _results-document(config: config).cells.len()
+}
+
 // Turn one saved output into the item the renderer expects.
 #let _output-item(saved, diagnostic: none) = {
   let output = record.output(saved)
@@ -65,7 +77,7 @@
   if found.len() == 0 { return none }
   assert(found.len() == 1, message: "Duplicate Calepin label: " + label)
   let cell = book.cells.at(found.first())
-  let chunk = cell.metadata.calepin + (source: cell.source, silent: cell.outputs.len() == 0)
+  let chunk = cell.metadata.calepin + (index: cell.index, source: cell.source, silent: cell.outputs.len() == 0)
   if render { chunk.insert("items", _items(cell)) }
   chunk
 }
