@@ -10,6 +10,7 @@ use crate::typst::run::{
     source_dir_input, CalepinMode, CalepinTarget, TypstInput, INPUT_MODE, INPUT_RESULTS,
     INPUT_SOURCE_DIR, INPUT_STORE, INPUT_TARGET,
 };
+use crate::utils::typst_source::depends_on_fonts;
 
 pub fn preprocess_metadata(
     typst: &Path,
@@ -17,6 +18,7 @@ pub fn preprocess_metadata(
     input: &Path,
     results_input: &str,
     store_input: &str,
+    forwarded: &[String],
 ) -> Result<PreprocessMetadata> {
     // Chunk discovery uses Typst eval rather than Rust text scanning because
     // executable chunks are part of the evaluated Typst document: they can come
@@ -31,8 +33,30 @@ pub fn preprocess_metadata(
     // later render will ask for.
     //
     // The two queries are independent Typst processes, so run them side by side.
-    let query = |target| {
-        preprocess_metadata_for_target(typst, layout, input, results_input, store_input, target)
+    let fonts = depends_on_fonts(&layout.root.join(input), &layout.root);
+    let query = |target: CalepinTarget| -> Result<Value> {
+        let output = commands::typst_eval(
+            typst,
+            layout,
+            input,
+            &format!(
+                r#"(
+  setup: query(selector(<calepin-config>).or(<{PAGE_META_LABEL}>)),
+  chunks: query(<calepin-chunk>),
+  initializers: query(<calepin-store-initializer>),
+)"#
+            ),
+            target,
+            &[
+                TypstInput::new(INPUT_MODE, CalepinMode::Query.as_str()),
+                TypstInput::new(INPUT_RESULTS, results_input),
+                TypstInput::new(INPUT_STORE, store_input),
+                TypstInput::new(INPUT_SOURCE_DIR, source_dir_input(layout)),
+                TypstInput::new(INPUT_TARGET, target.as_str()),
+            ],
+            commands::Environment { forwarded, fonts },
+        )?;
+        serde_json::from_str(&output).context("failed to parse typst eval metadata output")
     };
     let (paged, html) = thread::scope(|scope| {
         let paged = scope.spawn(|| query(CalepinTarget::Paged));
@@ -74,38 +98,11 @@ pub fn preprocess_metadata(
     })
 }
 
-fn preprocess_metadata_for_target(
+pub fn page_anchors(
     typst: &Path,
     layout: &LayoutPaths,
-    input: &Path,
-    results_input: &str,
-    store_input: &str,
-    target: CalepinTarget,
-) -> Result<Value> {
-    let output = commands::typst_eval(
-        typst,
-        layout,
-        input,
-        &format!(
-            r#"(
-  setup: query(selector(<calepin-config>).or(<{PAGE_META_LABEL}>)),
-  chunks: query(raw.where(block: true).or(<calepin-fence-label>).or(<calepin-chunk>)),
-  initializers: query(<calepin-store-initializer>),
-)"#
-        ),
-        target,
-        &[
-            TypstInput::new(INPUT_MODE, CalepinMode::Query.as_str()),
-            TypstInput::new(INPUT_RESULTS, results_input),
-            TypstInput::new(INPUT_STORE, store_input),
-            TypstInput::new(INPUT_SOURCE_DIR, source_dir_input(layout)),
-            TypstInput::new(INPUT_TARGET, target.as_str()),
-        ],
-    )?;
-    serde_json::from_str(&output).context("failed to parse typst eval metadata output")
-}
-
-pub fn page_anchors(typst: &Path, layout: &LayoutPaths) -> Result<HashMap<String, usize>> {
+    forwarded: &[String],
+) -> Result<HashMap<String, usize>> {
     let results_input = super::results_input(layout)?;
     let output = commands::typst_eval(
         typst,
@@ -113,8 +110,8 @@ pub fn page_anchors(typst: &Path, layout: &LayoutPaths) -> Result<HashMap<String
         &layout.render_input,
         &format!(
             r#"query({PAGE_SYNC_SELECTOR}).map(it => (
-  label: it.value.label,
-  page: it.value.page,
+  label: it.value,
+  page: it.location().page(),
 ))"#
         ),
         CalepinTarget::Paged,
@@ -124,11 +121,12 @@ pub fn page_anchors(typst: &Path, layout: &LayoutPaths) -> Result<HashMap<String
             TypstInput::new(INPUT_SOURCE_DIR, source_dir_input(layout)),
             TypstInput::new(INPUT_TARGET, CalepinTarget::Paged.as_str()),
         ],
+        commands::Environment {
+            forwarded,
+            fonts: true,
+        },
     )?;
     let root: Value =
         serde_json::from_str(&output).context("failed to parse typst eval page sync output")?;
     super::parse_page_anchor_entries(&root)
 }
-
-#[cfg(test)]
-mod tests {}

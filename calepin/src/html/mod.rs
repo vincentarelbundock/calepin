@@ -462,10 +462,10 @@ mod tests {
     #[test]
     fn html_image_inliner_embeds_root_relative_images() {
         let dir = tempfile::tempdir().unwrap();
-        let image = dir.path().join(".calepin/paper/figures/fig.svg");
+        let image = dir.path().join("assets/paper/figures/fig.svg");
         std::fs::create_dir_all(image.parent().unwrap()).unwrap();
         std::fs::write(&image, "<svg></svg>").unwrap();
-        let html = r#"<figure><img src="/.calepin/paper/figures/fig.svg" alt=""></figure>"#;
+        let html = r#"<figure><img src="/assets/paper/figures/fig.svg" alt=""></figure>"#;
 
         let inlined = assets::inline_html_images(html, dir.path(), dir.path(), None).unwrap();
 
@@ -489,12 +489,10 @@ mod tests {
         // Website pages address assets relative to their own href, which points
         // into the output tree rather than at the generated figure.
         let dir = tempfile::tempdir().unwrap();
-        let image = dir
-            .path()
-            .join(".calepin/guide/writing/figures/chunk-1.svg");
+        let image = dir.path().join("assets/guide/writing/figures/chunk-1.svg");
         std::fs::create_dir_all(image.parent().unwrap()).unwrap();
         std::fs::write(&image, "<svg></svg>").unwrap();
-        let html = r#"<img src="../.calepin/guide/writing/figures/chunk-1.svg">"#;
+        let html = r#"<img src="../assets/guide/writing/figures/chunk-1.svg">"#;
 
         let inlined = assets::inline_html_images(
             html,

@@ -17,13 +17,14 @@ use anyhow::{Context, Result};
 use crate::cli::WatchArgs;
 use crate::html::SiteContextInput;
 use crate::typst::compile::{
-    postprocess_html_output, resolve_output_format, resolve_output_path, typst_watch_args,
-    validate_forwarded_typst_args, OutputFormat, ReservedInputs,
+    postprocess_html_output, rendered_images, resolve_output_format, resolve_output_path,
+    typst_watch_args, validate_forwarded_typst_args, OutputFormat, ReservedInputs,
 };
 use crate::typst::preprocess::{
     prepare_preprocess_plan, preprocess_cached, preprocess_cached_plan, PreprocessOptions,
 };
 use crate::typst::runtime::publish_active_binding;
+use crate::typst::session::PrivateEntries;
 use crate::typst::version::assert_supported_typst;
 use crate::utils::{process, tools};
 
@@ -109,8 +110,18 @@ fn start_html_output_postprocessor(
     })
 }
 
-fn preprocess_options(args: &WatchArgs, sync_pages: bool) -> PreprocessOptions {
-    PreprocessOptions {
+fn preprocess_options(
+    args: &WatchArgs,
+    sync_pages: bool,
+    entries: &Arc<PrivateEntries>,
+) -> Result<PreprocessOptions> {
+    let output = rendered_images(
+        &args.input,
+        args.common.root.as_deref(),
+        args.output.as_deref(),
+        args.format.map(OutputFormat::from),
+    )?;
+    Ok(PreprocessOptions {
         input: args.input.clone(),
         root: args.common.root.clone(),
         execute_dir: args.common.execute_dir.clone(),
@@ -126,8 +137,12 @@ fn preprocess_options(args: &WatchArgs, sync_pages: bool) -> PreprocessOptions {
         html_syntax_theme: None,
         asset_dir: None,
         config_overrides: args.common.sets.clone(),
+        typst_args: args.typst_args.clone(),
         force: false,
-    }
+        output,
+        entries: Some(Arc::clone(entries)),
+        lock: true,
+    })
 }
 
 /// Cell for the `typst watch` child so the signal handler can reach it. Only
@@ -148,9 +163,10 @@ type WatchedChild = Arc<Mutex<Option<Child>>>;
 /// waiting on it.
 fn install_signal_handler(
     child: WatchedChild,
-    layout: crate::typst::model::LayoutPaths,
-    keep_intermediates: bool,
+    entries: &Arc<PrivateEntries>,
 ) -> Result<Arc<AtomicBool>> {
+    // The handler lives until exit and must not keep the files alive with it.
+    let entries = Arc::downgrade(entries);
     let stop = Arc::new(AtomicBool::new(false));
     let stop_for_handler = Arc::clone(&stop);
     let signal_count = Arc::new(AtomicUsize::new(0));
@@ -164,8 +180,8 @@ fn install_signal_handler(
                     let _ = child.wait();
                 }
             }
-            if !keep_intermediates {
-                crate::typst::paths::remove_entry_files(&layout);
+            if let Some(entries) = entries.upgrade() {
+                entries.remove();
             }
             std::process::exit(130);
         }
@@ -192,13 +208,14 @@ fn describe_panic(payload: &(dyn std::any::Any + Send)) -> String {
 
 fn watch_preprocess_changes(
     args: &WatchArgs,
+    entries: &Arc<PrivateEntries>,
     paths: WatchPreprocessPaths<'_>,
     stop: Arc<AtomicBool>,
     sync_pages: bool,
     action: &'static str,
     site_context: Option<Arc<RwLock<SiteContextInput>>>,
 ) -> Result<()> {
-    let options = preprocess_options(args, sync_pages);
+    let options = preprocess_options(args, sync_pages, entries)?;
     let quiet = args.common.quiet;
     // A panic inside `on_change` (for example a store shape `expect()`
     // failing) must not silently end the watcher thread while `typst watch`
@@ -269,15 +286,13 @@ fn watch_preprocess_changes(
 }
 
 fn run_eval_only_watch(args: WatchArgs) -> Result<()> {
-    let initial = preprocess_cached(preprocess_options(&args, false))?;
+    let entries = PrivateEntries::create(&args.input, args.common.keep_intermediates)?;
+    let mut initial = preprocess_cached(preprocess_options(&args, false, &entries)?)?;
     publish_active_binding(&initial.layout)?;
+    initial.lock = None;
     // `--eval-only` never spawns a `typst watch` child, so the signal
     // handler has nothing to kill on a second signal beyond the entry files.
-    let stop = install_signal_handler(
-        Arc::new(Mutex::new(None)),
-        initial.layout.clone(),
-        args.common.keep_intermediates,
-    )?;
+    let stop = install_signal_handler(Arc::new(Mutex::new(None)), &entries)?;
 
     if !args.common.quiet {
         eprintln!(
@@ -286,8 +301,9 @@ fn run_eval_only_watch(args: WatchArgs) -> Result<()> {
         );
     }
 
-    let result = watch_preprocess_changes(
+    watch_preprocess_changes(
         &args,
+        &entries,
         WatchPreprocessPaths {
             root: &initial.layout.root,
             excluded_output: &initial.layout.results_path,
@@ -297,13 +313,7 @@ fn run_eval_only_watch(args: WatchArgs) -> Result<()> {
         false,
         "checking",
         None,
-    );
-    // Tinymist renders the document itself, so nothing outside this session
-    // needs the generated entry files once the watcher stops.
-    if !args.common.keep_intermediates {
-        crate::typst::paths::remove_entry_files(&initial.layout);
-    }
-    result
+    )
 }
 
 pub fn run_watch(args: WatchArgs) -> Result<()> {
@@ -315,24 +325,27 @@ pub fn run_watch(args: WatchArgs) -> Result<()> {
     let sync_pages = format.unwrap_or(OutputFormat::Pdf) == OutputFormat::Pdf;
     validate_forwarded_typst_args(&args.typst_args, format)?;
 
-    let initial = preprocess_cached(preprocess_options(&args, sync_pages))?;
+    let entries = PrivateEntries::create(&args.input, args.common.keep_intermediates)?;
+    let mut initial = preprocess_cached(preprocess_options(&args, sync_pages, &entries)?)?;
     publish_active_binding(&initial.layout)?;
+    // Let other builds run while this one only waits for changes.
+    initial.lock = None;
 
     // Installed before the child spawns so a signal during setup is still
     // caught; the cell starts empty and is filled in once `typst watch` is
     // running.
     let child_cell: WatchedChild = Arc::new(Mutex::new(None));
-    let stop = install_signal_handler(
-        Arc::clone(&child_cell),
-        initial.layout.clone(),
-        args.common.keep_intermediates,
-    )?;
+    let stop = install_signal_handler(Arc::clone(&child_cell), &entries)?;
 
     let resolved_output = resolve_output_path(&initial.layout, args.output.as_deref(), format);
     let root = initial.layout.root.clone();
     let is_html = format == Some(OutputFormat::Html);
     let asset_server = if is_html {
-        let server = assets::start(root.clone(), Arc::clone(&stop))?;
+        let server = assets::start(
+            root.clone(),
+            initial.layout.artifact_root(),
+            Arc::clone(&stop),
+        )?;
         if !args.common.quiet {
             eprintln!("serving Calepin assets at {}", server.base_url());
         }
@@ -433,12 +446,14 @@ pub fn run_watch(args: WatchArgs) -> Result<()> {
 
     let watcher_stop = Arc::clone(&stop);
     let watcher_args = args.clone();
+    let watcher_entries = Arc::clone(&entries);
     let watcher_root = root.clone();
     let watcher_output = resolved_output.clone();
     let watcher_artifact_root = initial.layout.artifact_root();
     let watcher = thread::spawn(move || -> Result<()> {
         let result = watch_preprocess_changes(
             &watcher_args,
+            &watcher_entries,
             WatchPreprocessPaths {
                 root: &watcher_root,
                 excluded_output: &watcher_output,
@@ -497,11 +512,6 @@ pub fn run_watch(args: WatchArgs) -> Result<()> {
     if let Some(server) = asset_server {
         server.join();
     }
-    // The generated entry files are only needed while `typst watch` is running.
-    if !args.common.keep_intermediates {
-        crate::typst::paths::remove_entry_files(&initial.layout);
-    }
-
     match watcher_result {
         Ok(Ok(())) => child_outcome.into_result(),
         Ok(Err(error)) => Err(error),

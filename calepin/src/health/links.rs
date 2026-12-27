@@ -2,11 +2,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::utils::http::timeout_agent;
+use crate::utils::typst_source::{first_string, line_number, text_calls};
 
-use super::source::{
-    display_rel, is_identifier_char, line_number, parse_string_literal,
-    resolve_local_reference_target, skip_ws,
-};
+use super::source::{display_rel, resolve_local_reference_target};
 use super::{HealthCheck, HealthStatus, QualitySource};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +79,7 @@ fn check_links(root: &Path, sources: &[QualitySource], check_external_links: boo
     let external_agent = check_external_links.then(external_link_agent);
 
     for source in sources {
-        for link in extract_literal_links(&source.path, &source.masked) {
+        for link in extract_literal_links(&source.path, &source.text) {
             links += 1;
             if is_external_http_link(&link.target) {
                 if let Some(client) = external_agent.as_ref() {
@@ -108,42 +106,13 @@ fn check_links(root: &Path, sources: &[QualitySource], check_external_links: boo
 
 fn extract_literal_links(source_path: &Path, source: &str) -> Vec<LinkOccurrence> {
     let mut links = Vec::new();
-    let mut offset = 0usize;
-    while let Some(relative) = source[offset..].find("#link") {
-        let start = offset + relative;
-        let after_name = start + "#link".len();
-        if source[after_name..]
-            .chars()
-            .next()
-            .is_some_and(is_identifier_char)
-        {
-            offset = after_name;
-            continue;
-        }
-        let open = skip_ws(source, after_name);
-        if !source[open..].starts_with('(') {
-            offset = after_name;
-            continue;
-        }
-        let value_start = skip_ws(source, open + 1);
-        if !source[value_start..].starts_with('"') {
-            offset = value_start;
-            continue;
-        }
-        match parse_string_literal(source, value_start) {
-            Some((target, end)) => {
-                links.push(LinkOccurrence {
-                    source: source_path.to_path_buf(),
-                    line: line_number(source, start),
-                    target,
-                });
-                offset = end;
-            }
-            None => {
-                offset = value_start + 1;
-            }
-        }
-    }
+    text_calls(source, "link", |node, args| {
+        links.extend(first_string(args).map(|target| LinkOccurrence {
+            source: source_path.to_path_buf(),
+            line: line_number(source, node.offset()),
+            target,
+        }));
+    });
     links
 }
 

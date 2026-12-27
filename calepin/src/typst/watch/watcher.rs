@@ -130,7 +130,7 @@ mod tests {
         let candidate = |path: &Path| is_watch_candidate(root, &output, &artifact_root, None, path);
 
         assert!(!candidate(&output));
-        assert!(!candidate(&root.join("_calepin/paper/results.json")));
+        assert!(!candidate(&root.join("_calepin/paper/results.ipynb")));
         assert!(!candidate(&root.join("XXfo4zsx")));
         assert!(!candidate(&root.join("paper.typ~")));
         assert!(!candidate(&root.join(".git/index")));

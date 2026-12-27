@@ -10,7 +10,7 @@
 
 `Calepin` does not auto-discover configuration. For `compile` and `watch`, pass the config path explicitly with `--config=PATH`:
 
-```bash
+```text
 calepin compile --config config.toml paper.typ
 ```
 

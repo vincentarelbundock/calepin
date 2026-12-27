@@ -40,6 +40,7 @@ fn main() -> Result<()> {
         Command::New(args) => typst::cli::handle_new(args),
         Command::Health(args) => health::handle_health(args),
         Command::Compile(args) => typst::cli::handle_compile(args),
+        Command::Export(args) => typst::cli::handle_export(args),
         Command::Watch(args) => typst::cli::handle_watch(args),
         Command::Serve(args) => website::serve(args),
         Command::Update => update::handle_update(),

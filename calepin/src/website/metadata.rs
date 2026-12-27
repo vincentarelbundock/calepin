@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use typst_syntax::ast::{self, AstNode};
+use typst_syntax::{parse, LinkedNode, SyntaxKind, SyntaxNode};
+
 use crate::config::TocConfig;
 use crate::typst::preprocess::read_page_meta_in_dir;
-use crate::utils::typst_lex::{
-    find_matching_delimiter, find_string_end, is_identifier_char, is_left_identifier_boundary,
-    skip_ws,
-};
+use crate::utils::typst_source::{plain_text, push_plain_text, visit};
 
 use super::util::clean_optional_string;
 
@@ -63,146 +63,31 @@ pub(super) fn load_page_meta(
         .collect()
 }
 
+/// The title in `#set document(title: ...)`, when it is written out there.
 pub(super) fn extract_document_title(source: &str) -> Option<String> {
-    let mut offset = 0;
-    while let Some(start) = find_next_visible_set(source, offset) {
-        let mut rest_start = start + "#set".len();
-        rest_start = skip_ws(source, rest_start);
-        if !source[rest_start..].starts_with("document") {
-            offset = rest_start;
-            continue;
+    let mut title = None;
+    visit(&LinkedNode::new(&parse(source)), &mut |node| {
+        if title.is_some() || node.prev_sibling_kind() != Some(SyntaxKind::Hash) {
+            return;
         }
-        let after_document = rest_start + "document".len();
-        if source[after_document..]
-            .chars()
-            .next()
-            .is_some_and(is_identifier_char)
-        {
-            offset = after_document;
-            continue;
+        let Some(rule) = node.cast::<ast::SetRule>() else {
+            return;
+        };
+        if !matches!(rule.target(), ast::Expr::Ident(name) if name.get() == "document") {
+            return;
         }
-        let open = skip_ws(source, after_document);
-        if !source[open..].starts_with('(') {
-            offset = after_document;
-            continue;
-        }
-        let close = find_matching_delimiter(source, open, '(', ')')?;
-        let args = &source[open + 1..close];
-        if let Some(title) = title_argument(args).and_then(title_value_to_text) {
-            return Some(title);
-        }
-        offset = close + 1;
-    }
-    None
-}
-
-fn find_next_visible_set(source: &str, mut index: usize) -> Option<usize> {
-    while index < source.len() {
-        if source[index..].starts_with("#set") {
-            return Some(index);
-        }
-        if let Some(next) = ignored_source_span_end(source, index) {
-            index = next;
-            continue;
-        }
-        let ch = source[index..].chars().next()?;
-        index += ch.len_utf8();
-    }
-    None
-}
-
-fn ignored_source_span_end(source: &str, index: usize) -> Option<usize> {
-    let rest = &source[index..];
-    if rest.starts_with("//") {
-        return Some(line_comment_end(source, index));
-    }
-    if rest.starts_with("/*") {
-        return Some(block_comment_end(source, index));
-    }
-    match rest.chars().next()? {
-        '"' => find_string_end(source, index).map(|end| end + 1),
-        '`' => raw_span_end(source, index),
-        _ => None,
-    }
-}
-
-fn line_comment_end(source: &str, index: usize) -> usize {
-    source[index..]
-        .find('\n')
-        .map(|relative| index + relative + 1)
-        .unwrap_or(source.len())
-}
-
-fn block_comment_end(source: &str, index: usize) -> usize {
-    source[index + 2..]
-        .find("*/")
-        .map(|relative| index + 2 + relative + "*/".len())
-        .unwrap_or(source.len())
-}
-
-fn raw_span_end(source: &str, index: usize) -> Option<usize> {
-    let tick_count = source[index..]
-        .chars()
-        .take_while(|candidate| *candidate == '`')
-        .count();
-    let marker = "`".repeat(tick_count);
-    let search_start = index + tick_count;
-    source[search_start..]
-        .find(&marker)
-        .map(|relative| search_start + relative + tick_count)
-}
-
-fn title_argument(args: &str) -> Option<&str> {
-    let mut index = 0;
-    while index < args.len() {
-        index = skip_ws(args, index);
-        let ch = args[index..].chars().next()?;
-        if ch == '"' {
-            index = find_string_end(args, index)? + 1;
-            continue;
-        }
-        if matches!(ch, '(' | '[' | '{') {
-            let close = match ch {
-                '(' => ')',
-                '[' => ']',
-                '{' => '}',
-                _ => unreachable!(),
-            };
-            index = find_matching_delimiter(args, index, ch, close)? + 1;
-            continue;
-        }
-        if args[index..].starts_with("title") && is_left_identifier_boundary(args, index) {
-            let after_name = index + "title".len();
-            if !args[after_name..]
-                .chars()
-                .next()
-                .is_some_and(is_identifier_char)
-            {
-                let colon = skip_ws(args, after_name);
-                if args[colon..].starts_with(':') {
-                    let value_start = skip_ws(args, colon + 1);
-                    return Some(args[value_start..].trim());
-                }
+        title = rule.args().items().find_map(|arg| match arg {
+            ast::Arg::Named(named) if named.name().get() == "title" => {
+                let text = match named.expr() {
+                    ast::Expr::Str(value) => value.get().to_string(),
+                    value => plain_text(value.to_untyped()),
+                };
+                clean_optional_string(Some(&text))
             }
-        }
-        index += ch.len_utf8();
-    }
-    None
-}
-
-fn title_value_to_text(value: &str) -> Option<String> {
-    if value.starts_with('[') {
-        let close = find_matching_delimiter(value, 0, '[', ']')?;
-        return clean_optional_string(Some(&typst_content_to_plain_text(&value[1..close])));
-    }
-    if value.starts_with('"') {
-        let close = find_string_end(value, 0)?;
-        let raw = &value[..=close];
-        let parsed = serde_json::from_str::<String>(raw).ok()?;
-        return clean_optional_string(Some(&parsed));
-    }
-    let value = value.split(',').next().unwrap_or(value);
-    clean_optional_string(Some(&typst_content_to_plain_text(value)))
+            _ => None,
+        });
+    });
+    title
 }
 
 /// Upper bound on a derived excerpt, in characters. Long enough for a feed
@@ -211,192 +96,51 @@ fn title_value_to_text(value: &str) -> Option<String> {
 const EXCERPT_MAX_CHARS: usize = 280;
 
 /// Derives a one-paragraph excerpt from a page's Typst source: the first run
-/// of prose lines, with markup, code, headings, labels, and comments removed.
-/// Returns `None` when the page has no prose before its first non-prose block.
+/// of lines that open with prose, without markup, code, labels or comments.
 pub(super) fn extract_excerpt(source: &str) -> Option<String> {
     let mut paragraph = String::new();
-    let mut lines = source.lines();
-    let mut in_block_comment = false;
-    // Depth of a code expression left open by an earlier line. A multi-line
-    // `#metadata((...))` or `#calepin.setup(...)` call continues with lines
-    // like `title: "Post",` that read as prose on their own.
-    let mut open_code_depth = 0usize;
-
-    while let Some(line) = lines.next() {
-        let trimmed = line.trim();
-        if in_block_comment {
-            in_block_comment = !trimmed.contains("*/");
-            continue;
-        }
-        if trimmed.starts_with("/*") {
-            in_block_comment = !trimmed.contains("*/");
-            continue;
-        }
-        if open_code_depth > 0 {
-            open_code_depth = code_depth_after(trimmed, open_code_depth);
-            continue;
-        }
-        if let Some(fence) = raw_block_fence(trimmed) {
-            // Skip the whole fenced block, including code chunks.
-            for line in lines.by_ref() {
-                if line.trim().starts_with(&fence) {
-                    break;
-                }
+    let mut starts_line = true;
+    let mut skips_line = false;
+    for node in parse(source).children() {
+        let newline = match node.kind() {
+            SyntaxKind::Parbreak if !paragraph.trim().is_empty() => break,
+            SyntaxKind::Parbreak => true,
+            SyntaxKind::Space => node.leaf_text().contains('\n'),
+            _ => false,
+        };
+        if starts_line && !newline && !opens_prose(node) {
+            if !paragraph.trim().is_empty() {
+                break;
             }
-            if paragraph.is_empty() {
-                continue;
-            }
-            break;
+            skips_line = true;
         }
-        if is_prose_line(trimmed) {
-            if !paragraph.is_empty() {
-                paragraph.push(' ');
-            }
-            paragraph.push_str(trimmed);
-            continue;
+        if !skips_line {
+            push_plain_text(node, &mut paragraph);
         }
-        // A blank line or a non-prose block ends the first paragraph; before
-        // one has started, it is just more preamble to skip.
-        if paragraph.is_empty() {
-            open_code_depth = code_depth_after(trimmed, 0);
-            continue;
-        }
-        break;
+        starts_line = newline;
+        skips_line &= !newline;
     }
-
-    let text = inline_prose_to_plain_text(&paragraph);
+    let text = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
     clean_optional_string(Some(&text)).map(|text| truncate_excerpt(&text, EXCERPT_MAX_CHARS))
 }
 
-/// Tracks how many code delimiters a line leaves open, so a call spanning
-/// several lines is skipped whole. String contents are ignored.
-fn code_depth_after(line: &str, depth: usize) -> usize {
-    let mut depth = depth;
-    let mut chars = line.chars();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' => {
-                let mut escaped = false;
-                for ch in chars.by_ref() {
-                    if escaped {
-                        escaped = false;
-                    } else if ch == '\\' {
-                        escaped = true;
-                    } else if ch == '"' {
-                        break;
-                    }
-                }
-            }
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
+/// Code, headings, lists, displayed math and comments hold no sentence that
+/// introduces a page. A line that opens in bold is usually a label.
+fn opens_prose(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        SyntaxKind::Raw => !node.cast::<ast::Raw>().is_some_and(ast::Raw::block),
+        kind => matches!(
+            kind,
+            SyntaxKind::Text
+                | SyntaxKind::Emph
+                | SyntaxKind::Escape
+                | SyntaxKind::Shorthand
+                | SyntaxKind::SmartQuote
+                | SyntaxKind::Link
+                | SyntaxKind::Ref
+                | SyntaxKind::Space
+        ),
     }
-    depth
-}
-
-/// Returns the fence marker when the line opens a fenced raw block.
-fn raw_block_fence(line: &str) -> Option<String> {
-    let ticks = line.chars().take_while(|ch| *ch == '`').count();
-    (ticks >= 3).then(|| "`".repeat(ticks))
-}
-
-/// Prose is everything that is not blank, a comment, or the start of a Typst
-/// construct that carries no readable sentence (code, headings, labels, math,
-/// lists, and table or figure markup).
-fn is_prose_line(line: &str) -> bool {
-    if line.is_empty() || line.starts_with("//") {
-        return false;
-    }
-    !matches!(
-        line.chars().next(),
-        Some('#' | '=' | '<' | '$' | '-' | '+' | '/' | '*' | '|' | ')' | ']' | '}')
-    )
-}
-
-/// Strips inline Typst markup down to readable text: code expressions and
-/// their arguments go away, bracketed content bodies stay.
-fn inline_prose_to_plain_text(value: &str) -> String {
-    let mut out = String::new();
-    let mut index = 0;
-    while index < value.len() {
-        let Some(ch) = value[index..].chars().next() else {
-            break;
-        };
-        match ch {
-            '\\' => {
-                // Escapes keep their literal character.
-                index += ch.len_utf8();
-                if let Some(next) = value[index..].chars().next() {
-                    out.push(next);
-                    index += next.len_utf8();
-                }
-                continue;
-            }
-            '#' => {
-                index += ch.len_utf8();
-                while value[index..].chars().next().is_some_and(is_call_path_char) {
-                    index += value[index..].chars().next().map_or(0, char::len_utf8);
-                }
-                // Drop the argument list; a trailing content block is prose
-                // and is left for the next iteration to keep.
-                if value[index..].starts_with('(') {
-                    match find_matching_delimiter(value, index, '(', ')') {
-                        Some(close) => index = close + 1,
-                        None => break,
-                    }
-                }
-                continue;
-            }
-            '<' => {
-                // `<label>` attaches to prose without being part of it.
-                if let Some(close) = label_end(value, index) {
-                    index = close + 1;
-                    continue;
-                }
-                out.push(ch);
-            }
-            '`' => {
-                // Inline raw is literal text: `#let` must survive as `#let`
-                // rather than being read as a code expression.
-                let ticks = value[index..].chars().take_while(|ch| *ch == '`').count();
-                let marker = "`".repeat(ticks);
-                let body_start = index + ticks;
-                match value[body_start..].find(&marker) {
-                    Some(relative) => {
-                        out.push_str(&value[body_start..body_start + relative]);
-                        index = body_start + relative + ticks;
-                    }
-                    None => index = body_start,
-                }
-                continue;
-            }
-            '[' | ']' | '*' | '_' => {}
-            _ => out.push(ch),
-        }
-        index += ch.len_utf8();
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn is_call_path_char(ch: char) -> bool {
-    is_identifier_char(ch) || ch == '.'
-}
-
-fn label_end(value: &str, open_index: usize) -> Option<usize> {
-    let mut index = open_index + 1;
-    let mut saw_identifier = false;
-    while let Some(ch) = value[index..].chars().next() {
-        if ch == '>' {
-            return saw_identifier.then_some(index);
-        }
-        if !is_identifier_char(ch) && ch != ':' {
-            return None;
-        }
-        saw_identifier = true;
-        index += ch.len_utf8();
-    }
-    None
 }
 
 /// Truncates on a word boundary so an excerpt never ends mid-word.
@@ -420,24 +164,6 @@ fn truncate_excerpt(text: &str, max_chars: usize) -> String {
     }
     let trimmed = kept.trim_end_matches(['.', ',', ';', ':', ' ']);
     format!("{trimmed}…")
-}
-
-fn typst_content_to_plain_text(value: &str) -> String {
-    let mut out = String::new();
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '#' => {
-                while chars.peek().is_some_and(|next| is_identifier_char(*next)) {
-                    chars.next();
-                }
-            }
-            '[' | ']' => {}
-            '\n' | '\r' | '\t' => out.push(' '),
-            _ => out.push(ch),
-        }
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub(super) fn page_meta_from_value(value: &serde_json::Value) -> PageMeta {

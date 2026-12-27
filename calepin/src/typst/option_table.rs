@@ -19,7 +19,7 @@
 /// One entry in the chunk option vocabulary.
 #[derive(Debug, Clone, Copy)]
 pub struct OptionSpec {
-    /// The option's name as written in Typst and in `results.json` (kebab-case).
+    /// The option's name as written in Typst and in `results.ipynb` (kebab-case).
     pub name: &'static str,
     /// A literal Typst expression used as this option's default in the
     /// generated `_base-options` dictionary. Must be valid Typst syntax.

@@ -172,7 +172,7 @@ impl SubprocessSession {
 
         // Read lines until {sentinel}_DONE, with optional timeout
         let done_marker = format!("{}_DONE", sentinel);
-        let mut output = String::new();
+        let mut output = format!("{sentinel}\n");
         let timeout = &self.timeout;
         let rx = self.reader_rx.as_ref().context("Reader channel closed")?;
 
@@ -216,12 +216,12 @@ impl SubprocessSession {
             }
         }
 
-        // Remove trailing newline if present
-        if output.ends_with('\n') {
+        // Preserve the sentinel line even when the engine returned no payload.
+        if output.len() > sentinel.len() + 1 && output.ends_with('\n') {
             output.pop();
         }
 
-        Ok(format!("{}\n{}", sentinel, output))
+        Ok(output)
     }
 }
 
@@ -318,6 +318,17 @@ while IFS= read -r line; do
   esac
 done
 "#;
+
+    #[test]
+    fn empty_reply_keeps_the_sentinel_line() {
+        let mut session = sh(
+            r#"while read -r line; do
+                if [ "$line" = "T_END" ]; then echo T_DONE; fi
+            done"#,
+            Some(Duration::from_secs(5)),
+        );
+        assert_eq!(session.execute("T", "pass").unwrap(), "T\n");
+    }
 
     #[test]
     fn execute_frames_the_request_and_reads_until_done() {

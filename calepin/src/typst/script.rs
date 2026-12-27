@@ -9,6 +9,7 @@ use crate::typst::model::{ChunkSpec, EngineName, ScriptDestination};
 use crate::typst::preprocess::{
     prepare_preprocess_plan, preprocess_plan_into_chunks, PreprocessOptions,
 };
+use crate::typst::session::PrivateEntries;
 
 struct ScriptGroup {
     destination: GroupDestination,
@@ -57,7 +58,8 @@ impl ScriptGroup {
 pub fn extract_scripts(args: CompileArgs) -> Result<()> {
     let input = args.input.clone();
     let output_template = args.output.clone();
-    let keep_intermediates = args.common.keep_intermediates;
+    // Extraction saves no results, so it can run beside other builds.
+    let entries = PrivateEntries::create(&args.input, args.common.keep_intermediates)?;
     let plan = prepare_preprocess_plan(PreprocessOptions {
         input: args.input,
         root: args.common.root,
@@ -74,13 +76,12 @@ pub fn extract_scripts(args: CompileArgs) -> Result<()> {
         html_syntax_theme: None,
         asset_dir: None,
         config_overrides: args.common.sets,
+        typst_args: Vec::new(),
         force: args.force,
+        output: None,
+        entries: Some(entries),
+        lock: false,
     })?;
-    // Planning stages the document body beside the source. Script extraction
-    // never renders, so nothing downstream needs those files.
-    if !keep_intermediates {
-        crate::typst::paths::remove_entry_files(&plan.layout);
-    }
     let groups = group_script_chunks(preprocess_plan_into_chunks(plan));
 
     if groups.is_empty() {

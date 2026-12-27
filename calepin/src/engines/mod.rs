@@ -15,27 +15,6 @@ use crate::typst::model::{EngineName, FigureSpec};
 
 pub(crate) const META_PREFIX: &str = "META:";
 
-/// The `-N` suffix rule for naming the Nth figure a single chunk emits: the
-/// first plot keeps the base path, later ones get `-N` inserted before the
-/// extension (stripping any existing `-1` on the base first, so it isn't
-/// doubled). Both the Python engine bootstrap and the Jupyter bridge
-/// bootstrap are Python scripts, so this one definition is spliced into both
-/// (via the `__CALEPIN_PLOT_PATH_HELPER__` marker) instead of being
-/// hand-copied twice. R needs its own R-language implementation (see
-/// `.calepin_plot_path` in r.rs) since it cannot share Python source.
-pub(crate) const PY_PLOT_INDEX_HELPER: &str = r#"def _calepin_plot_path(base, index):
-    if index <= 1:
-        return base
-    root, ext = os.path.splitext(base)
-    if root.endswith("-1"):
-        root = root[:-2]
-    return f"{root}-{index}{ext}""#;
-
-/// Marker substituted for [`PY_PLOT_INDEX_HELPER`] inside a bootstrap script
-/// template. Must sit at column 0 (module scope) in the template, since the
-/// helper it's replaced with is not indented.
-pub(crate) const PLOT_PATH_HELPER_MARKER: &str = "__CALEPIN_PLOT_PATH_HELPER__";
-
 pub(crate) fn build_payload(meta: Value, code: &str) -> Result<String> {
     Ok(format!("{}\n{}", format_meta_payload(meta)?, code))
 }
@@ -54,6 +33,7 @@ pub enum EngineResult {
     Error(String),
     Unavailable(String),
     Plot(PathBuf),
+    Rich(serde_json::Value),
 }
 
 /// Holds mutable references to active engine sessions.
@@ -125,11 +105,6 @@ pub fn execute_chunk(
             session.capture(JupyterCapture {
                 kernel,
                 code: &code,
-                fig_path: &fig_full_str,
-                fig_format: &figure.format,
-                width: figure.width,
-                height: figure.height,
-                dpi: f64::from(figure.dpi),
             })?
         }
         other => return Err(anyhow::anyhow!("unsupported engine `{}`", other)),
@@ -169,6 +144,7 @@ pub(crate) fn process_results(
     let warning_prefix = format!("{}_WARNING:", sentinel);
     let message_prefix = format!("{}_MESSAGE:", sentinel);
     let unavailable_prefix = format!("{}_UNAVAILABLE:", sentinel);
+    let rich_prefix = format!("{}_RICH:", sentinel);
     let plot_prefix = format!("{}_PLOT:", sentinel);
 
     let prefixes = [
@@ -178,11 +154,14 @@ pub(crate) fn process_results(
         warning_prefix.as_str(),
         message_prefix.as_str(),
         unavailable_prefix.as_str(),
+        rich_prefix.as_str(),
         plot_prefix.as_str(),
     ];
 
     for part in split_result_parts(rest, &sep_marker) {
-        let part = part.trim();
+        // The subprocess already removed the final framing newline. A
+        // payload may itself end with newlines, tabs or spaces.
+        let part = part.strip_suffix('\r').unwrap_or(part);
         if part.is_empty() {
             continue;
         }
@@ -193,10 +172,13 @@ pub(crate) fn process_results(
         // of going through the language-level capture. Report that stray
         // text as engine output rather than silently dropping the whole
         // part, then keep parsing from the first recognized prefix onward.
-        let tag_start = prefixes.iter().filter_map(|prefix| part.find(prefix)).min();
+        let tag_start = if prefixes.iter().any(|prefix| part.starts_with(prefix)) {
+            Some(0)
+        } else {
+            prefixes.iter().filter_map(|prefix| part.find(prefix)).min()
+        };
         let (stray, part) = match tag_start {
-            Some(0) => ("", part),
-            Some(index) => (part[..index].trim(), &part[index..]),
+            Some(index) => part.split_at(index),
             None => (part, ""),
         };
         if !stray.is_empty() {
@@ -233,6 +215,10 @@ pub(crate) fn process_results(
             if !text.is_empty() {
                 results.push(EngineResult::Unavailable(text.to_string()));
             }
+        } else if let Some(text) = part.strip_prefix(&rich_prefix) {
+            results.push(EngineResult::Rich(
+                serde_json::from_str(text).context("invalid Jupyter output")?,
+            ));
         } else if let Some(text) = part.strip_prefix(&plot_prefix) {
             let path = if text.is_empty() {
                 fig_path.to_path_buf()
@@ -246,26 +232,51 @@ pub(crate) fn process_results(
     Ok(())
 }
 
-fn split_result_parts(rest: &str, sep_marker: &str) -> Vec<String> {
+// Borrow complete records from the capture, including any embedded newlines.
+fn split_result_parts<'a>(rest: &'a str, sep_marker: &str) -> Vec<&'a str> {
     let mut parts = Vec::new();
-    let mut current = String::new();
-
+    let mut start = 0;
+    let mut offset = 0;
     for line in rest.split_inclusive('\n') {
-        let trimmed_line = line.trim_end_matches('\n').trim_end_matches('\r');
-        if trimmed_line == sep_marker {
-            parts.push(std::mem::take(&mut current));
-        } else {
-            current.push_str(line);
+        if line.trim_end_matches('\n').trim_end_matches('\r') == sep_marker {
+            // Only the line ending immediately before SEP belongs to the frame.
+            let part = &rest[start..offset];
+            parts.push(
+                part.strip_suffix("\r\n")
+                    .or_else(|| part.strip_suffix('\n'))
+                    .unwrap_or(part),
+            );
+            start = offset + line.len();
         }
+        offset += line.len();
     }
-
-    parts.push(current);
+    parts.push(&rest[start..]);
     parts
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_records_preserves_payload_newlines_and_empty_frames() {
+        let capture = "SEP\nα\r\nβ\n\nSEP\r\nSEP\nnot SEP\nSEP suffix\r\nSEP";
+        assert_eq!(
+            split_result_parts(capture, "SEP"),
+            ["", "α\r\nβ\n", "", "not SEP\nSEP suffix", ""]
+        );
+    }
+
+    #[test]
+    fn tagged_output_keeps_embedded_tags_and_trailing_whitespace() {
+        let raw = "T\nT_OUTPUT:α\nT_WARNING:literal \t\n\nT_SEP\nT_OUTPUT:β\n";
+        let mut results = Vec::new();
+        process_results(raw, Path::new("unused.svg"), &mut results).unwrap();
+        assert!(matches!(&results[..],
+            [EngineResult::Output(first), EngineResult::Output(last)]
+                if first == "α\nT_WARNING:literal \t\n" && last == "β\n"
+        ));
+    }
 
     #[test]
     fn process_results_preserves_missing_plot_paths_for_later_validation() {
@@ -315,13 +326,13 @@ mod tests {
         // `system()`, a C extension's `printf`) bypasses the language-level
         // capture and lands ahead of the first tagged part instead of behind
         // a `_SEP` marker. It must surface as output, not be dropped.
-        let raw = "__TEST__\nhi\n__TEST___SOURCE:x = 1";
+        let raw = "__TEST__\n  hi \t\n__TEST___SOURCE:x = 1";
         let mut results = Vec::new();
 
         process_results(raw, Path::new("unused.svg"), &mut results).unwrap();
 
         assert_eq!(results.len(), 2);
-        assert!(matches!(&results[0], EngineResult::Output(text) if text == "hi"));
+        assert!(matches!(&results[0], EngineResult::Output(text) if text == "  hi \t\n"));
         assert!(matches!(
             &results[1],
             EngineResult::Source(lines) if lines == &vec!["x = 1".to_string()]

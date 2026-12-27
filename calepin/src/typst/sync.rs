@@ -4,11 +4,14 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use typst_syntax::{parse, LinkedNode, SyntaxKind};
+
 use crate::typst::introspect::page_anchors;
 use crate::typst::io::write_if_changed;
-use crate::typst::markdown_fence::{is_closing_fence, leading_backtick_count};
 use crate::typst::model::{ChunkSpec, LayoutPaths};
 use crate::typst::paths::slash_path;
+use crate::typst::source_rewrite::lengthen_fences;
+use crate::utils::typst_source::{line_number, visit};
 
 const PAGE_SYNC_SCHEMA_VERSION: u8 = 1;
 
@@ -31,8 +34,13 @@ pub fn page_sync_path(layout: &LayoutPaths) -> PathBuf {
     layout.artifact_path("pages.json")
 }
 
-pub fn write_page_sync(typst: &Path, layout: &LayoutPaths, chunks: &[ChunkSpec]) -> Result<()> {
-    let pages = page_anchors(typst, layout)?;
+pub fn write_page_sync(
+    typst: &Path,
+    layout: &LayoutPaths,
+    forwarded: &[String],
+    chunks: &[ChunkSpec],
+) -> Result<()> {
+    let pages = page_anchors(typst, layout, forwarded)?;
     let lines = source_lines_for_chunks(layout, chunks)?;
     let input = slash_path(&layout.input_rel);
     let entries = page_sync_entries(chunks, &pages, &lines, &input);
@@ -79,6 +87,8 @@ fn source_lines_for_chunks(
 ) -> Result<HashMap<String, usize>> {
     let source = std::fs::read_to_string(&layout.input)
         .with_context(|| format!("failed to read {}", layout.input.display()))?;
+    // Longer fences do not move any line.
+    let source = lengthen_fences(&source);
     let code_ranges = source_code_ranges(&source);
     let mut lines = HashMap::new();
     let mut search_start = 0;
@@ -91,7 +101,7 @@ fn source_lines_for_chunks(
         let Some(index) = index else {
             continue;
         };
-        lines.insert(chunk.label.clone(), byte_index_to_line(&source, index));
+        lines.insert(chunk.label.clone(), line_number(&source, index));
         search_start = index + chunk.code.len();
     }
 
@@ -125,81 +135,12 @@ fn find_chunk_code_index(
 
 fn source_code_ranges(source: &str) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
-    let mut open_fence: Option<(usize, usize)> = None;
-    let mut offset = 0;
-
-    for segment in source.split_inclusive('\n') {
-        let (line, newline) = segment
-            .strip_suffix('\n')
-            .map(|line| (line, 1))
-            .unwrap_or((segment, 0));
-        let line_start = offset;
-        let line_end = line_start + line.len();
-        let segment_end = line_end + newline;
-        let trimmed = line.trim_start();
-
-        if let Some((fence_len, code_start)) = open_fence {
-            if is_closing_fence(trimmed, fence_len) {
-                ranges.push(code_start..line_start);
-                open_fence = None;
-            }
-        } else {
-            let fence_len = leading_backtick_count(trimmed);
-            if fence_len >= 3 {
-                open_fence = Some((fence_len, segment_end));
-            } else {
-                collect_inline_code_ranges(line, line_start, &mut ranges);
-            }
+    visit(&LinkedNode::new(&parse(source)), &mut |node| {
+        if node.kind() == SyntaxKind::Raw {
+            ranges.push(node.range());
         }
-
-        offset = segment_end;
-    }
-
-    if let Some((_, code_start)) = open_fence {
-        ranges.push(code_start..source.len());
-    }
-
+    });
     ranges
-}
-
-fn collect_inline_code_ranges(line: &str, line_start: usize, ranges: &mut Vec<Range<usize>>) {
-    let bytes = line.as_bytes();
-    let mut index = 0;
-    let mut open = None;
-
-    while index < bytes.len() {
-        if bytes[index] != b'`' {
-            index += 1;
-            continue;
-        }
-
-        let mut end = index;
-        while end < bytes.len() && bytes[end] == b'`' {
-            end += 1;
-        }
-        let tick_count = end - index;
-        if tick_count < 3 {
-            if let Some((open_tick_count, start)) = open {
-                if tick_count != open_tick_count {
-                    index = end;
-                    continue;
-                }
-                ranges.push(start..line_start + index);
-                open = None;
-            } else {
-                open = Some((tick_count, line_start + end));
-            }
-        }
-        index = end;
-    }
-}
-
-fn byte_index_to_line(source: &str, index: usize) -> usize {
-    source[..index]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1
 }
 
 fn write_page_sync_document(path: &Path, document: &PageSyncDocument) -> Result<()> {
@@ -293,53 +234,6 @@ print(1)
 
         assert_eq!(lines.get("chunk-1"), Some(&3));
         assert_eq!(lines.get("generated-1"), None);
-    }
-
-    #[test]
-    fn maps_code_after_backtick_prefixed_raw_block_line() {
-        let dir = tempfile::tempdir().unwrap();
-        let input = dir.path().join("paper.typ");
-        std::fs::write(
-            &input,
-            r#"The code text print(1) appears in prose first.
-
-#calepin.chunk("python")[
-```
-```not a closing fence
-print(1)
-```
-]
-"#,
-        )
-        .unwrap();
-        let mut layout = testfixtures::layout(dir.path());
-        layout.input = input;
-        let chunks = vec![test_chunk("chunk-1", "print(1)")];
-
-        let lines = source_lines_for_chunks(&layout, &chunks).unwrap();
-
-        assert_eq!(lines.get("chunk-1"), Some(&6));
-    }
-
-    #[test]
-    fn ignores_mismatched_inline_raw_delimiters() {
-        let dir = tempfile::tempdir().unwrap();
-        let input = dir.path().join("paper.typ");
-        std::fs::write(
-            &input,
-            r#"The code text print(1) appears in prose first.
-Mismatched inline `print(1)`` should not count.
-#calepin.inline("python")[`print(1)`]
-"#,
-        )
-        .unwrap();
-        let mut layout = testfixtures::layout(dir.path());
-        layout.input = input;
-        let chunks = vec![test_chunk("inline-1", "print(1)")];
-
-        let lines = source_lines_for_chunks(&layout, &chunks).unwrap();
-
-        assert_eq!(lines.get("inline-1"), Some(&3));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
+use xxhash_rust::xxh3::xxh3_64;
 
 use crate::typst::model::LayoutPaths;
 pub use crate::utils::path::slash_path;
@@ -12,7 +13,10 @@ pub(crate) const CALEPIN_DIR: &str = ".calepin";
 pub const ENTRY_FILE_PREFIX: &str = ".calepin-entry.";
 
 /// Suffixes appended after the document stem, one per generated entry file.
-pub const ENTRY_FILE_NAMES: &[&str] = &["source.typ", "wrapper.typ", "query-wrapper.typ"];
+pub const RENDER_ENTRY: &str = "wrapper.typ";
+pub const QUERY_ENTRY: &str = "query-wrapper.typ";
+/// Older versions also wrote `source.typ`, and may have left one behind.
+pub const ENTRY_FILE_NAMES: &[&str] = &[RENDER_ENTRY, QUERY_ENTRY, "source.typ"];
 
 /// True when `path` names a generated entry file. Callers that walk a project
 /// tree (website discovery, static copying, link checks, the watcher) use this
@@ -44,7 +48,7 @@ static SWEPT_DOCUMENTS: std::sync::OnceLock<std::sync::Mutex<std::collections::H
 /// document makes those strays self-healing rather than cumulative.
 ///
 /// The once-per-process guard matters: `prepare_preprocess_plan` runs again on
-/// every watch iteration, and `write_staged_source` leaves an unchanged file
+/// every watch iteration, and `EntryWriter` leaves an unchanged file
 /// untouched so its mtime stays put. Deleting on each iteration would bump the
 /// mtime every time and make the child `typst watch` re-render on edits that
 /// change nothing it can see.
@@ -92,6 +96,18 @@ impl Drop for EntryFilePanicGuard {
     }
 }
 
+/// The stem of a document's generated entry files. Builds that save to
+/// different directories do not wait for each other, so they need other files.
+pub fn entry_stem(input: &Path, artifact_dir: &Path) -> Option<String> {
+    let stem = input.file_stem()?.to_string_lossy();
+    Some(if artifact_dir == Path::new(CALEPIN_DIR) {
+        stem.into_owned()
+    } else {
+        let hash = xxh3_64(slash_path(artifact_dir).as_bytes());
+        format!("{stem}-{:08x}", hash as u32)
+    })
+}
+
 /// Name of one generated entry file for the document with this stem.
 pub fn entry_file_name_for(stem: &str, name: &str) -> String {
     format!("{ENTRY_FILE_PREFIX}{stem}.{name}")
@@ -100,15 +116,12 @@ pub fn entry_file_name_for(stem: &str, name: &str) -> String {
 /// Delete the generated entry files for a document identified by its source
 /// path. Website builds clean up page by page rather than sweeping the source
 /// tree, so a concurrent build or watcher keeps its own in-flight entry files.
-pub fn remove_entry_files_for_document(input: &Path) {
-    let (Some(dir), Some(stem)) = (
-        input.parent(),
-        input.file_stem().and_then(|stem| stem.to_str()),
-    ) else {
+pub fn remove_entry_files_for_document(input: &Path, artifact_dir: &Path) {
+    let (Some(dir), Some(stem)) = (input.parent(), entry_stem(input, artifact_dir)) else {
         return;
     };
     for name in ENTRY_FILE_NAMES {
-        let _ = std::fs::remove_file(dir.join(entry_file_name_for(stem, name)));
+        let _ = std::fs::remove_file(dir.join(entry_file_name_for(&stem, name)));
     }
 }
 
@@ -173,13 +186,14 @@ pub fn resolve_layout_in_dir(
         })?;
     let stem = input_stem(&input_rel)?;
     let base = root_abs.join(artifact_dir).join(&stem);
-    let results_path = base.join("results.json");
+    let results_path = base.join("results.ipynb");
     let work_dir = input_abs
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| root_abs.clone());
 
     Ok(LayoutPaths {
+        entry_stem: entry_stem(&input_abs, artifact_dir).context("missing input stem")?,
         root: root_abs,
         input: input_abs,
         input_rel: input_rel.clone(),
@@ -187,7 +201,6 @@ pub fn resolve_layout_in_dir(
         work_dir,
         artifact_dir: base.clone(),
         results_path,
-        figures_dir: base.join("figures"),
     })
 }
 
@@ -267,11 +280,7 @@ mod tests {
         assert_eq!(layout.artifact_root(), root.join(".calepin"));
         assert_eq!(
             layout.results_path,
-            root.join(".calepin/chapters/intro/results.json")
-        );
-        assert_eq!(
-            layout.figures_dir,
-            root.join(".calepin/chapters/intro/figures")
+            root.join(".calepin/chapters/intro/results.ipynb")
         );
     }
 
@@ -287,7 +296,7 @@ mod tests {
         assert_eq!(layout.input_rel, PathBuf::from("paper.typ"));
         assert_eq!(
             layout.results_path,
-            root.join(".calepin/paper/results.json")
+            root.join(".calepin/paper/results.ipynb")
         );
     }
 
@@ -304,9 +313,8 @@ mod tests {
         assert_eq!(layout.artifact_root(), root.join("_calepin"));
         assert_eq!(
             layout.results_path,
-            root.join("_calepin/paper/results.json")
+            root.join("_calepin/paper/results.ipynb")
         );
-        assert_eq!(layout.figures_dir, root.join("_calepin/paper/figures"));
     }
 
     #[test]
@@ -379,10 +387,10 @@ mod tests {
     #[test]
     fn artifact_refs_are_root_relative_with_slashes() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".calepin/paper/figures/fig.svg");
+        let path = dir.path().join("assets/paper/figures/fig.svg");
         assert_eq!(
             artifact_reference(dir.path(), &path).unwrap(),
-            "/.calepin/paper/figures/fig.svg"
+            "/assets/paper/figures/fig.svg"
         );
     }
 
@@ -403,10 +411,10 @@ mod tests {
     #[test]
     fn project_relative_paths_are_short_for_humans() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".calepin/paper/results.json");
+        let path = dir.path().join(".calepin/paper/results.ipynb");
         assert_eq!(
             project_relative_path(dir.path(), &path),
-            ".calepin/paper/results.json"
+            ".calepin/paper/results.ipynb"
         );
     }
 

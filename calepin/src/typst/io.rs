@@ -100,12 +100,37 @@ fn atomic_write(path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
         .map(|_| ())
         .map_err(|err| err.error)
         .with_context(|| format!("failed to write {}", path.display()))?;
+    // Staged source and export stores can contain private data beside
+    // a public document. Keep the tempfile's owner-only mode on every update.
+    if crate::typst::paths::is_generated_entry_file(path) {
+        return Ok(());
+    }
     apply_default_file_mode(path)
+}
+
+/// Set the mode before publishing so a replacement never exposes a private
+/// notebook under a more permissive mode. Persist replaces symlinks themselves.
+#[cfg(unix)]
+pub(super) fn set_export_mode(temp: &Path, target: &Path, replace: bool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if replace {
+        match std::fs::symlink_metadata(target) {
+            Ok(meta) if meta.is_file() => {
+                let mode = meta.permissions().mode() & 0o777;
+                return std::fs::set_permissions(temp, std::fs::Permissions::from_mode(mode))
+                    .context("failed to preserve notebook permissions");
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    apply_default_file_mode(temp)
 }
 
 /// `NamedTempFile` creates its backing file with mode 0600 so it persists
 /// with the same restrictive permissions, which leaves artifacts like
-/// `results.json` and published figures readable only by their owner.
+/// `results.ipynb` readable only by their owner.
 /// Restore the mode a plain `File::create` would have gotten: `0o666` minus
 /// the process umask.
 #[cfg(unix)]
@@ -187,13 +212,28 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("results.json");
+        let path = dir.path().join("results.ipynb");
 
         write_if_changed(&path, br#"{"ok":true}"#).unwrap();
 
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         let expected = 0o666 & !process_umask();
         assert_eq!(mode, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_store_stays_private_across_atomic_replacements() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".calepin-entry.test.query-store.json");
+        for value in ["initial", "expanded"] {
+            write_if_changed(&path, value).unwrap();
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
     }
 
     #[test]
@@ -210,7 +250,7 @@ mod tests {
 
     #[test]
     fn temp_files_are_hidden() {
-        for target in ["results.json", ".hidden", "dir/page.html"] {
+        for target in ["results.ipynb", ".hidden", "dir/page.html"] {
             let prefix = temp_file_prefix(Path::new(target));
             assert!(prefix.starts_with('.'), "{target}: {prefix}");
             assert!(!prefix.starts_with(".."), "{target}: {prefix}");
@@ -240,7 +280,7 @@ mod tests {
     #[test]
     fn atomic_write_leaves_no_temporary_files_behind() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("results.json");
+        let target = dir.path().join("results.ipynb");
 
         write_if_changed(&target, "old").unwrap();
         write_if_changed(&target, "new").unwrap();
@@ -249,7 +289,7 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect::<Vec<_>>();
-        assert_eq!(names, vec!["results.json".to_string()]);
+        assert_eq!(names, vec!["results.ipynb".to_string()]);
     }
 
     #[test]

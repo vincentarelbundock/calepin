@@ -1,6 +1,6 @@
-#import "config.typ": _runtime-config
-#import "target.typ": _is-query
-#import "results.typ": _results-document
+#import "config.typ": _context-config
+#import "target.typ": _is-managed, _is-query
+#import "results.typ": _results-document, _outdated
 
 #let _validate-key(key, caller) = {
   if type(key) != str {
@@ -15,16 +15,19 @@
 }
 
 #let _snapshot(config: none) = {
-  let runtime-config = _runtime-config(bound: config)
+  // While Calepin builds, the values of that build always win.
+  let runtime-config = _context-config(bound: if _is-managed() { none } else { config })
+  assert(not _outdated(runtime-config),
+    message: "Outdated Calepin store. Run `calepin compile`, then `calepin export --force`.")
   let store-path = runtime-config.at("store", default: none)
   if _is-query() and store-path != none and store-path != "" {
     json(store-path)
   } else {
     let document = _results-document(config: runtime-config)
-    if document == none or document.at("schema", default: 1) == 1 {
+    if document == none {
       (:)
     } else {
-      document.at("store", default: (:))
+      document.store
     }
   }
 }
@@ -57,12 +60,7 @@
 
 #let set_(key, value) = {
   _validate-key(key, "calepin.store.set")
-  if _is-query() {
+  if _is-query() or not _is-managed() {
     [#metadata((key: key, value: value)) <calepin-store-initializer>]
   }
 }
-
-#let _bind(config) = (
-  get: (key, ..args) => _get(config, key, ..args),
-  "set": set_,
-)

@@ -89,6 +89,7 @@ clean:  ## Remove build artifacts
 # ==============================================================================
 
 test:  ## Run unit tests
+	cargo test -p calepin-reader
 	cargo test --manifest-path calepin/Cargo.toml
 	cargo test -p calepin-docs
 
@@ -160,7 +161,7 @@ positron: vscode-package  ## Install Calepin for Typst in Positron
 cli-reference: build  ## Generate docs-src/reference/cli.typ from clap help output
 	@set -eu; BIN=target/debug/calepin; { \
 		printf '#set document(title: [CLI reference])\n'; \
-		printf '#metadata((\n  summary: "Every calepin command and flag, generated from the CLI help output: new, health, compile, watch, serve, update, and clean.",\n)) <website-metadata>\n\n'; \
+		printf '#metadata((\n  summary: "Every calepin command and flag, generated from the CLI help output: new, health, compile, export, watch, serve, update, and clean.",\n)) <website-metadata>\n\n'; \
 		printf '#title() <cli-reference>\n\n'; \
 		printf '= `calepin`\n<calepin>\n\n```text\n'; \
 		$$BIN --help; \
@@ -173,6 +174,9 @@ cli-reference: build  ## Generate docs-src/reference/cli.typ from clap help outp
 		printf '```\n\n'; \
 		printf '= `calepin compile`\n<calepin-compile>\n\n```text\n'; \
 		$$BIN compile --help; \
+		printf '```\n\n'; \
+		printf '= `calepin export`\n<calepin-export>\n\n```text\n'; \
+		$$BIN export --help | sed 's/[[:space:]]*$$//'; \
 		printf '```\n\n'; \
 		printf '= `calepin watch`\n<calepin-watch>\n\n```text\n'; \
 		$$BIN watch --help; \
@@ -187,6 +191,10 @@ cli-reference: build  ## Generate docs-src/reference/cli.typ from clap help outp
 		$$BIN clean --help; \
 		printf '```\n'; \
 	} > $(DOCS_SRC)/reference/cli.typ
+
+typst-package: build ## Assemble the Typst Universe package in dist/typst
+	rm -rf dist/typst
+	sh scripts/make-typst-package.sh $(CURDIR)/target/debug/calepin dist/typst/preview/calepin/0.2.0
 
 website: ## Render docs-src/ into docs/ via calepin compile directory mode
 	uv run calepin compile $(DOCS_SRC)/themes/examples/tufte/tufte.typ --set theme=./theme --format html
@@ -204,3 +212,8 @@ api-reference:  ## Generate Typst API reference pages from a Python package (PAC
 		exit 1; \
 	}
 	cargo run -q -p calepin-docs -- "$(PACKAGE)" --out "$(if $(OUT),$(OUT),docs-src/reference/api)"
+
+.PHONY: reader-wasm typst-package
+reader-wasm:  ## Rebuild the notebook reader shipped in the Typst package
+	RUSTFLAGS="--remap-path-prefix=$(HOME)=" cargo build --locked -p calepin-reader --profile reader --target wasm32-unknown-unknown
+	install -m 644 target/wasm32-unknown-unknown/reader/calepin_reader.wasm calepin/src/assets/typst-runtime/reader/reader.wasm

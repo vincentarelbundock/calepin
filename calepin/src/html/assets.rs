@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use std::path::{Component, Path, PathBuf};
 
 use crate::utils::static_files::path_stays_under_root;
@@ -68,7 +69,7 @@ fn inline_img_tag(
     let data =
         std::fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
     let mime = html_asset_mime(&path);
-    let data_uri = format!("data:{mime};base64,{}", base64_encode(&data));
+    let data_uri = format!("data:{mime};base64,{}", STANDARD.encode(&data));
 
     let mut rewritten = String::with_capacity(tag.len() + data_uri.len());
     rewritten.push_str(&tag[..value_start]);
@@ -186,7 +187,7 @@ fn resolve_html_asset_path(src: &str, root: &Path, base_dir: &Path) -> Option<Pa
 
 /// Resolve an asset reference the website runtime rewrote from a root-relative
 /// path into a page-relative one. Those URLs are relative to the page's place
-/// in the *output* tree, where generated figures never exist, so they are
+/// in the *output* tree, which may lack the source asset, so they are
 /// re-anchored on the project root before the file is read.
 fn page_relative_asset_path(src: &str, root: &Path, page_dir: &Path) -> Option<PathBuf> {
     let src = src.split(['?', '#']).next().unwrap_or(src);
@@ -222,27 +223,4 @@ fn html_asset_mime(path: &Path) -> &'static str {
         Some("webp") => "image/webp",
         _ => "application/octet-stream",
     }
-}
-
-fn base64_encode(data: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = *chunk.get(1).unwrap_or(&0);
-        let b2 = *chunk.get(2).unwrap_or(&0);
-        out.push(TABLE[(b0 >> 2) as usize] as char);
-        out.push(TABLE[(((b0 & 0b0000_0011) << 4) | (b1 >> 4)) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[(((b1 & 0b0000_1111) << 2) | (b2 >> 6)) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(b2 & 0b0011_1111) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
 }

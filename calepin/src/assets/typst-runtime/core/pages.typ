@@ -1,5 +1,6 @@
 // Website pages index, provided by `calepin compile` during website builds.
-#let _pages-index-path = sys.inputs.at("calepin-pages", default: "")
+#import "config.typ": _packaged
+#let _pages-index-path = if _packaged { "" } else { sys.inputs.at("calepin-pages", default: "") }
 #let _current-page-href = sys.inputs.at("calepin-current-href", default: "")
 
 // Absolute URL prefix for pages served under arbitrary request URLs (the

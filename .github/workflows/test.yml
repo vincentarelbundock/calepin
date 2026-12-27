@@ -28,6 +28,7 @@ jobs:
   # having asserted nothing.
   test-full:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       CALEPIN_TEST_REQUIRE_TOOLS: "1"
     steps:
@@ -36,6 +37,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
 
@@ -55,7 +57,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install Python engine dependencies
-        run: pip install --upgrade matplotlib jupyter_client
+        run: pip install --upgrade matplotlib jupyter_client nbformat ipykernel beautifulsoup4
 
       # The `sh` engine is a Jupyter kernel like any other non-native
       # language, so tests that use an `sh` chunk need the kernel installed
@@ -88,8 +90,33 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --manifest-path calepin/Cargo.toml -- -D warnings
 
+      # Build the reader without installing it: the suites below must test the
+      # committed reader.wasm, which is the file that ships.
+      - name: Check the notebook reader
+        run: |
+          cargo fmt -p calepin-reader -- --check
+          cargo clippy -p calepin-reader --all-targets -- -D warnings
+          cargo clippy -p calepin-reader --target wasm32-unknown-unknown -- -D warnings
+          cargo build --locked -p calepin-reader --profile reader --target wasm32-unknown-unknown
+
+      - name: Build 0.0.67 for upgrade tests
+        run: |
+          # Pin 0.0.67 even after the default branch switches to notebooks.
+          baseline=1d044eb045a4abec1acda8ab763c920343d67f3e
+          git fetch --depth=1 origin "$baseline"
+          mkdir "$RUNNER_TEMP/legacy"
+          git archive "$baseline" | tar -x -C "$RUNNER_TEMP/legacy"
+          cargo build --locked --target-dir target --manifest-path "$RUNNER_TEMP/legacy/calepin/Cargo.toml"
+          cp target/debug/calepin "$RUNNER_TEMP/calepin-legacy"
+
       - name: make test
         run: make test
+
+      - name: Check notebook export and the calepin Typst package
+        run: python calepin/tests/notebooks.py
+
+      - name: Compare rendered output and exercise upgrades
+        run: python calepin/tests/compatibility.py "$RUNNER_TEMP/calepin-legacy" target/debug/calepin --core
 
   # Lightweight cross-platform check: builds and runs the unit/integration
   # suite without any external engine installed, so every test that needs
@@ -102,6 +129,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
 

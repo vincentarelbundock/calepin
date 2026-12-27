@@ -6,22 +6,28 @@
 // Jupyter message types to sentinel tags and writes them back.
 //
 // Timeout follows the same rule as every other engine: whatever duration
-// SubprocessSession was given (unbounded by default) is what `wait_for_ready`
-// and `get_iopub_msg` block on -- there is no separate hard-coded fallback
-// here. On a Rust-side chunk timeout, subprocess.rs sends SIGTERM before
+// SubprocessSession was given (unbounded by default) limits both the kernel's
+// start and the wait for its messages -- there is no separate hard-coded
+// fallback here. The bridge gives up earlier only when the kernel process is
+// gone, or has replied without its last messages arriving. On a Rust-side chunk timeout, subprocess.rs sends SIGTERM before
 // SIGKILL; the bridge installs a SIGTERM handler that shuts down every
 // kernel it started, so a slow-starting kernel does not get orphaned.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use std::path::Path;
 
 use super::subprocess::SubprocessSession;
-use super::{build_payload, make_sentinel, PLOT_PATH_HELPER_MARKER, PY_PLOT_INDEX_HELPER};
+use super::{build_payload, make_sentinel};
 use crate::utils::process;
 use crate::utils::tools;
 
-const JUPYTER_BRIDGE_TEMPLATE: &str = r#"
-import sys, base64, os, traceback, re, json, signal, subprocess
+const JUPYTER_BRIDGE: &str = r#"
+import sys, traceback, re, json, signal, subprocess, time
+from queue import Empty
+
+# Calepin writes and reads UTF-8. Python would use the code page on Windows.
+sys.stdin.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 try:
     from jupyter_client import KernelManager
@@ -35,6 +41,7 @@ except ImportError:
 
 _managers = {}  # kernel_name -> (km, kc)
 _resolved = {}  # requested name -> actual installed kernel name
+_published_displays = {}  # kernel client -> display IDs in completed cells
 
 def _shutdown_all():
     # Each step is independently guarded: a failure stopping channels must
@@ -49,6 +56,7 @@ def _shutdown_all():
         except Exception:
             pass
     _managers.clear()
+    _published_displays.clear()
 
 def _handle_sigterm(signum, frame):
     # Give a graceful Rust-side timeout (subprocess.rs sends SIGTERM before
@@ -107,7 +115,7 @@ def _kernel_stdout():
     except Exception:
         return subprocess.DEVNULL
 
-def _get_kernel(kernel_name, timeout):
+def _get_kernel(kernel_name, timeout, retry=True):
     actual = _resolve_kernel_name(kernel_name)
     if actual not in _managers:
         km = KernelManager(kernel_name=actual)
@@ -131,6 +139,7 @@ def _get_kernel(kernel_name, timeout):
         try:
             kc.wait_for_ready(timeout=timeout)
         except Exception:
+            died = not km.is_alive()
             del _managers[actual]
             try:
                 kc.stop_channels()
@@ -140,59 +149,53 @@ def _get_kernel(kernel_name, timeout):
                 km.shutdown_kernel(now=True)
             except Exception:
                 pass
+            if died and retry:
+                # Jupyter picks free ports before the kernel opens them, so
+                # another program can take one in between.
+                return _get_kernel(kernel_name, timeout, retry=False)
             raise
     return _managers[actual]
 
-def _image_mime_for_format(fig_format):
-    return {
-        "png": "image/png",
-        "svg": "image/svg+xml",
-        "jpeg": "image/jpeg",
-        "jpg": "image/jpeg",
-    }.get(fig_format)
+class _Lost(Exception):
+    """The results of a chunk are unknown or incomplete.
 
-__CALEPIN_PLOT_PATH_HELPER__
+    Unlike an error in the code, `error: true` does not allow it.
+    """
 
-def _save_image_bundle(data, fig_path, fig_format, plot_index):
-    if not fig_path:
-        return None, None
-    requested_mime = _image_mime_for_format(fig_format)
-    if not requested_mime:
-        return None, f"unsupported Jupyter figure format {fig_format}"
-    if requested_mime not in data:
-        if any(m in data for m in ("image/png", "image/svg+xml", "image/jpeg")):
-            return None, f"kernel emitted an image, but not requested format {fig_format}"
-        return None, None
-
-    raw = data[requested_mime]
-    path = _calepin_plot_path(fig_path, plot_index)
+def _replied(kc, msg_id):
+    """Whether the kernel has answered this request on the shell channel."""
     try:
-        if requested_mime in ("image/png", "image/jpeg"):
-            payload = base64.b64decode(raw) if isinstance(raw, str) else raw
-            with open(path, "wb") as fh:
-                fh.write(payload)
-        else:
-            svg = raw if isinstance(raw, str) else raw.decode()
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(svg)
-        if os.path.getsize(path) > 0:
-            return path, None
-        return None, "kernel emitted an empty image"
-    except Exception as save_exc:
-        return None, f"failed to save figure: {save_exc}"
+        while True:
+            if kc.get_shell_msg(timeout=0)["parent_header"].get("msg_id") == msg_id:
+                return True
+    except Empty:
+        return False
 
-def _execute(kc, code, fig_path, fig_format, width, height, dpi, sentinel, timeout):
+def _execute(km, kc, code, sentinel, timeout):
     sep = sentinel + "_SEP"
     parts = [sentinel + "_SOURCE:" + code]
+    published = _published_displays.setdefault(kc, set())
+    displays = {}
+    pending_clear = False
     msg_id = kc.execute(code, store_history=True)
-    plot_index = 1
+    replied = False
+    last_message = time.monotonic()
 
+    # A chunk may run silently for as long as it likes. Only stop waiting when
+    # the kernel can no longer send the message that ends the chunk.
     while True:
         try:
-            msg = kc.get_iopub_msg(timeout=timeout)
-        except Exception as exc:
-            parts.append(f"{sentinel}_ERROR:kernel timeout: {exc}")
-            break
+            msg = kc.get_iopub_msg(timeout=5 if replied else 1)
+        except Empty:
+            if replied:
+                raise _Lost("the Jupyter kernel finished, but some of its output was lost")
+            replied = _replied(kc, msg_id)
+            if not replied and not km.is_alive():
+                raise _Lost("the Jupyter kernel stopped before the chunk finished")
+            if timeout is not None and time.monotonic() - last_message > timeout:
+                raise _Lost(f"kernel timeout: no message for {timeout:g} seconds")
+            continue
+        last_message = time.monotonic()
 
         if msg["parent_header"].get("msg_id") != msg_id:
             continue
@@ -200,47 +203,65 @@ def _execute(kc, code, fig_path, fig_format, width, height, dpi, sentinel, timeo
         mtype = msg["msg_type"]
         content = msg.get("content", {})
 
+        if mtype == "clear_output":
+            pending_clear = content.get("wait", False)
+            if not pending_clear:
+                del parts[1:]
+                displays.clear()
+            continue
+
+        # A deferred clear only fires when a new output is appended.
+        # Status messages and in-place display updates don't append one.
+        if pending_clear and mtype in ("stream", "display_data", "execute_result", "error"):
+            del parts[1:]
+            displays.clear()
+            pending_clear = False
+
         if mtype == "stream":
-            text = content.get("text", "").rstrip("\n")
+            text = content.get("text", "")
             if text:
                 tag = "OUTPUT" if content["name"] == "stdout" else "WARNING"
                 parts.append(f"{sentinel}_{tag}:{text}")
 
-        elif mtype in ("execute_result", "display_data"):
-            data = content.get("data", {})
-            image_path, image_warning = _save_image_bundle(data, fig_path, fig_format, plot_index)
-            if image_path:
-                parts.append(f"{sentinel}_PLOT:{image_path}")
-                plot_index += 1
-            elif image_warning:
-                parts.append(f"{sentinel}_WARNING:{image_warning}")
-
-            # For rich display bundles, text/plain is the fallback. If an image
-            # was captured, emitting the fallback as stream output would duplicate
-            # plot object reprs for kernels such as Julia, Python, and R.
-            #
-            # Only the image check guards this. Suppressing a result that merely
-            # matched some earlier stdout text (which is what a set of every
-            # stream text in the chunk did) discards real output: a kernel emits
-            # execute_result for a bare expression and a stream for a print, and
-            # never both for one value, so equal text means two separate
-            # outputs. `print(5)` followed by `5` lost its result that way.
-            if not image_path and "text/plain" in data:
-                text = data["text/plain"].rstrip("\n")
-                if text:
-                    parts.append(f"{sentinel}_OUTPUT:{text}")
+        elif mtype in ("execute_result", "display_data", "update_display_data"):
+            # Kernels may send null for any of these fields.
+            data = content.get("data") or {}
+            metadata = content.get("metadata") or {}
+            display_id = (content.get("transient") or {}).get("display_id")
+            if mtype == "update_display_data" and display_id in published - displays.keys():
+                # Earlier cells are already owned by Rust. Never silently
+                # publish an obsolete value.
+                raise _Lost("Jupyter display updates across chunks are unsupported. "
+                            "Create and update the display in the same chunk.")
+            for index in displays.get(display_id, ()):
+                parts[index]["data"] = data
+                parts[index]["metadata"] = metadata
+            if mtype == "update_display_data":
+                continue
+            if display_id:
+                displays.setdefault(display_id, []).append(len(parts))
+            parts.append(dict(output_type=mtype, data=data, metadata=metadata,
+                              execution_count=content.get("execution_count")))
 
         elif mtype == "error":
-            tb_lines = content.get("traceback", [content.get("evalue", "error")])
-            # Kernels colour tracebacks; Calepin strips terminal control
-            # from every engine's output on the Rust side.
-            tb = "\n".join(tb_lines)
-            parts.append(f"{sentinel}_ERROR:{tb}")
+            trace = content.get("traceback") or []
+            if not trace and not content.get("ename"):
+                # Shell kernels report the exit status of the last command
+                # this way. `grep` finding nothing is not a failed chunk.
+                continue
+            parts.append(dict(output_type="error", ename=str(content.get("ename") or "Error"),
+                              evalue=str(content.get("evalue") or ""),
+                              traceback=[trace] if isinstance(trace, str) else [str(line) for line in trace]))
 
         elif mtype == "status" and content.get("execution_state") == "idle":
             break
 
-    return ("\n" + sep + "\n").join(parts)
+    published.update(displays)
+    return ("\n" + sep + "\n").join(
+        # ASCII only: a pipe on Windows may not accept anything else.
+        f"{sentinel}_RICH:" + json.dumps(part)
+        if isinstance(part, dict) else part for part in parts
+    )
 
 def _main():
     while True:
@@ -265,7 +286,7 @@ def _main():
         meta_line = lines[0].strip()
         code = "".join(lines[1:])
 
-        # META:{"kernel":"python3","fig_path":"/tmp/ch1.svg","fig_format":"svg",...}
+        # META:{"kernel":"python3","timeout":30}
         # JSON avoids corrupting paths that contain ';' or '='.
         meta = {}
         if meta_line.startswith("META:"):
@@ -280,11 +301,6 @@ def _main():
             break
 
         kernel_name = meta.get("kernel", "python3")
-        fig_path = meta.get("fig_path", "")
-        fig_format = meta.get("fig_format", "svg")
-        width = float(meta.get("width", "6"))
-        height = float(meta.get("height", "4"))
-        dpi = float(meta.get("dpi", "150"))
         # Same timeout rule as every other engine: unbounded (None -> block
         # indefinitely) unless the caller configured one. No engine-specific
         # fallback here.
@@ -294,17 +310,16 @@ def _main():
 
         try:
             km, kc = _get_kernel(kernel_name, timeout)
-            result = _execute(kc, code, fig_path, fig_format, width, height, dpi, sentinel, timeout)
+            result = _execute(km, kc, code, sentinel, timeout)
         except NoSuchKernel:
             sep = sentinel + "_SEP"
             result = (sentinel + "_SOURCE:" + code + "\n" + sep + "\n"
                       + sentinel + "_UNAVAILABLE:"
                       + f"Jupyter kernel `{kernel_name}` is not installed")
+        except _Lost as lost:
+            result = sentinel + "_LOST:" + str(lost)
         except Exception:
-            tb = traceback.format_exc()
-            sep = sentinel + "_SEP"
-            result = (sentinel + "_SOURCE:" + code + "\n" + sep + "\n"
-                      + sentinel + "_ERROR:" + tb)
+            result = sentinel + "_LOST:" + traceback.format_exc()
 
         print(result, flush=True)
         print(sentinel + "_DONE", flush=True)
@@ -320,12 +335,6 @@ finally:
     _shutdown_all()
 "#;
 
-/// The bootstrap script actually sent to the subprocess: the template with
-/// the shared plot-path helper spliced in.
-fn jupyter_bridge_script() -> String {
-    JUPYTER_BRIDGE_TEMPLATE.replace(PLOT_PATH_HELPER_MARKER, PY_PLOT_INDEX_HELPER)
-}
-
 pub struct JupyterBridgeSession {
     proc: SubprocessSession,
 }
@@ -333,11 +342,6 @@ pub struct JupyterBridgeSession {
 pub struct JupyterCapture<'a> {
     pub kernel: &'a str,
     pub code: &'a str,
-    pub fig_path: &'a str,
-    pub fig_format: &'a str,
-    pub width: f64,
-    pub height: f64,
-    pub dpi: f64,
 }
 
 impl JupyterBridgeSession {
@@ -353,10 +357,10 @@ impl JupyterBridgeSession {
         // the per-user site directory; suppressing that directory made the
         // bridge fail to import the very package it just asked for.
         let env: Vec<(&str, &str)> = vec![("PYTHONDONTWRITEBYTECODE", "1")];
-        let bootstrap = jupyter_bridge_script();
+        let bootstrap = JUPYTER_BRIDGE;
         let mut proc = SubprocessSession::spawn(
             program,
-            &["-u", "-c", &bootstrap],
+            &["-u", "-c", bootstrap],
             &env,
             cwd,
             timeout,
@@ -395,16 +399,15 @@ impl JupyterBridgeSession {
         let payload = build_payload(
             serde_json::json!({
                 "kernel": request.kernel,
-                "fig_path": request.fig_path,
-                "fig_format": request.fig_format,
-                "width": request.width,
-                "height": request.height,
-                "dpi": request.dpi,
                 "timeout": timeout_secs,
             }),
             request.code,
         )?;
-        self.proc.execute(&sentinel, &payload)
+        let captured = self.proc.execute(&sentinel, &payload)?;
+        if let Some(reason) = captured.strip_prefix(&format!("{sentinel}\n{sentinel}_LOST:")) {
+            bail!("{}", reason.trim_end());
+        }
+        Ok(captured)
     }
 
     fn shutdown(&mut self) -> Result<()> {
@@ -437,7 +440,7 @@ mod tests {
 
     #[test]
     fn jupyter_bridge_bootstrap_is_valid_python() {
-        let bootstrap = jupyter_bridge_script();
+        let bootstrap = JUPYTER_BRIDGE;
         let status = Command::new("python3")
             .args([
                 "-c",
@@ -476,7 +479,7 @@ mod tests {
              print(ns['_resolve_kernel_name']({requested:?}))\n",
             specs.join(", ")
         );
-        let program = format!("BOOTSTRAP = {:?}\n{harness}", jupyter_bridge_script());
+        let program = format!("BOOTSTRAP = {:?}\n{harness}", JUPYTER_BRIDGE);
         let output = Command::new("python3")
             .args(["-c", &program])
             .output()
@@ -540,14 +543,54 @@ mod tests {
     }
 
     #[test]
-    fn jupyter_bridge_captures_image_bundle_without_text_fallback() {
+    fn jupyter_bridge_captures_final_display_state() {
+        if !has_python_jupyter_kernel() {
+            return;
+        }
+        let mut session = JupyterBridgeSession::init_with_program(
+            Path::new("python3"),
+            None,
+            Some(Duration::from_secs(30)),
+        )
+        .unwrap();
+        let mut capture = |code| {
+            session.capture(JupyterCapture {
+                kernel: "python3",
+                code,
+            })
+        };
+        let raw = capture(
+            r#"from IPython.display import clear_output, display
+display("removed")
+clear_output(wait=True)
+h = display("obsolete", display_id=True)
+h.display("also obsolete")
+h.update("current")
+clear_output(wait=True)"#,
+        )
+        .unwrap();
+        // The source still contains the old strings, only inspect rich outputs.
+        let outputs: Vec<_> = raw.lines().filter(|line| line.contains("_RICH:")).collect();
+        assert_eq!(outputs.len(), 2, "{raw}");
+        assert!(outputs.iter().all(|line| line.contains("current")), "{raw}");
+
+        let cleared = capture("display('removed')\nclear_output()").unwrap();
+        assert!(!cleared.contains("_RICH:"), "{cleared}");
+
+        // Reusing an identifier starts a new display. It is not an update.
+        let reused = capture("h = display('again', display_id=h.display_id)").unwrap();
+        assert!(reused.contains("again"), "{reused}");
+        capture("1").unwrap();
+        let error = capture("h.update('later')").unwrap_err();
+        assert!(error.to_string().contains("display updates across chunks"));
+    }
+
+    #[test]
+    fn jupyter_bridge_keeps_the_entire_image_bundle() {
         if !has_python_jupyter_kernel() {
             return;
         }
 
-        let dir = tempfile::tempdir().unwrap();
-        let fig_path = dir.path().join("bundle-1.svg");
-        let fig_path = fig_path.to_string_lossy().replace('\\', "/");
         let mut session = JupyterBridgeSession::init_with_program(
             Path::new("python3"),
             None,
@@ -563,17 +606,14 @@ display({
     "image/svg+xml": "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><circle cx='5' cy='5' r='4'/></svg>",
     "text/plain": "fallback text",
 }, raw=True)"#,
-                fig_path: &fig_path,
-                fig_format: "svg",
-                width: 6.0,
-                height: 3.708,
-                dpi: 150.0,
             })
             .unwrap();
 
-        assert!(raw.contains("_PLOT:"), "{raw}");
-        assert!(!raw.contains("_OUTPUT:fallback text"), "{raw}");
-        assert!(std::path::Path::new(&fig_path).exists());
+        assert!(raw.contains("_RICH:"), "{raw}");
+        assert!(
+            raw.contains("fallback text") && raw.contains("image/svg+xml"),
+            "{raw}"
+        );
     }
 
     #[test]
@@ -582,9 +622,6 @@ display({
             return;
         }
 
-        let dir = tempfile::tempdir().unwrap();
-        let fig_path = dir.path().join("dedup-1.svg");
-        let fig_path = fig_path.to_string_lossy().replace('\\', "/");
         let mut session = JupyterBridgeSession::init_with_program(
             Path::new("python3"),
             None,
@@ -598,15 +635,14 @@ display({
             .capture(JupyterCapture {
                 kernel: "python3",
                 code: "print(5)\n5",
-                fig_path: &fig_path,
-                fig_format: "svg",
-                width: 6.0,
-                height: 3.708,
-                dpi: 150.0,
             })
             .unwrap();
 
-        assert_eq!(raw.matches("_OUTPUT:5").count(), 2, "{raw}");
+        assert_eq!(raw.matches("_OUTPUT:5").count(), 1, "{raw}");
+        assert!(
+            raw.contains("_RICH:") && raw.contains("execute_result"),
+            "{raw}"
+        );
     }
 
     #[test]
@@ -615,11 +651,6 @@ display({
             return;
         }
 
-        let dir = tempfile::tempdir().unwrap();
-        let fig_path = dir.path().join("bundle-1.svg");
-        let second_fig_path = dir.path().join("bundle-2.svg");
-        let fig_path = fig_path.to_string_lossy().replace('\\', "/");
-        let second_fig_path = second_fig_path.to_string_lossy().replace('\\', "/");
         let mut session = JupyterBridgeSession::init_with_program(
             Path::new("python3"),
             None,
@@ -633,16 +664,9 @@ display({
                 code: r#"from IPython.display import display
 display({"image/svg+xml": "<svg xmlns='http://www.w3.org/2000/svg'><path d='M0 0L1 1'/></svg>"}, raw=True)
 display({"image/svg+xml": "<svg xmlns='http://www.w3.org/2000/svg'><path d='M1 0L0 1'/></svg>"}, raw=True)"#,
-                fig_path: &fig_path,
-                fig_format: "svg",
-                width: 6.0,
-                height: 3.708,
-                dpi: 150.0,
             })
             .unwrap();
 
-        assert_eq!(raw.matches("_PLOT:").count(), 2, "{raw}");
-        assert!(std::path::Path::new(&fig_path).exists());
-        assert!(std::path::Path::new(&second_fig_path).exists());
+        assert_eq!(raw.matches("_RICH:").count(), 2, "{raw}");
     }
 }

@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::source::{
-    display_rel, find_matching_delimiter, is_identifier_char, is_left_identifier_boundary,
-    line_number, parse_string_literal, resolve_local_reference_target, skip_ws,
-};
+use typst_syntax::ast;
+
+use super::source::{display_rel, resolve_local_reference_target};
 use super::{HealthCheck, HealthStatus, QualitySource};
 use crate::utils::path::slash_path;
+use crate::utils::typst_source::{first_string, line_number, text_calls};
 use crate::utils::url::output_href_with_extension;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +76,7 @@ fn check_images(root: &Path, sources: &[QualitySource]) -> ImageSummary {
     let mut details = Vec::new();
 
     for source in sources {
-        for image in extract_literal_images(&source.path, &source.masked) {
+        for image in extract_literal_images(&source.path, &source.text) {
             images += 1;
             if let Some(message) = validate_local_image(root, &image) {
                 missing += 1;
@@ -116,60 +116,28 @@ fn check_images(root: &Path, sources: &[QualitySource]) -> ImageSummary {
 }
 
 fn extract_literal_images(source_path: &Path, source: &str) -> Vec<ImageOccurrence> {
-    let mut out = Vec::new();
-    let mut offset = 0usize;
-    while let Some(relative) = source[offset..].find("#image") {
-        let start = offset + relative;
-        let after_name = start + "#image".len();
-        if source[after_name..]
-            .chars()
-            .next()
-            .is_some_and(is_identifier_char)
-        {
-            offset = after_name;
-            continue;
-        }
-        let open = skip_ws(source, after_name);
-        if !source[open..].starts_with('(') {
-            offset = after_name;
-            continue;
-        }
-        let Some(close) = find_matching_delimiter(source, open, '(', ')') else {
-            offset = open + 1;
-            continue;
-        };
-        let args = &source[open + 1..close];
-        let value_start = skip_ws(args, 0);
-        if args[value_start..].starts_with('"') {
-            if let Some((target, _end)) = parse_string_literal(args, value_start) {
-                out.push(ImageOccurrence {
-                    source: source_path.to_path_buf(),
-                    line: line_number(source, start),
-                    target,
-                    alt: alt_argument_state(args),
-                });
-            }
-        }
-        offset = close + 1;
-    }
-    out
+    let mut images = Vec::new();
+    text_calls(source, "image", |node, args| {
+        images.extend(first_string(args).map(|target| ImageOccurrence {
+            source: source_path.to_path_buf(),
+            line: line_number(source, node.offset()),
+            target,
+            alt: alt_argument_state(args),
+        }));
+    });
+    images
 }
 
-fn alt_argument_state(args: &str) -> AltState {
-    let Some(value_start) = named_argument_value_start(args, "alt") else {
-        return AltState::Missing;
-    };
-    if args[value_start..].starts_with("none") {
-        return AltState::Missing;
+fn alt_argument_state(args: ast::Args) -> AltState {
+    let alt = args.items().find_map(|arg| match arg {
+        ast::Arg::Named(named) if named.name().get() == "alt" => Some(named.expr()),
+        _ => None,
+    });
+    match alt {
+        None | Some(ast::Expr::None(_)) => AltState::Missing,
+        Some(ast::Expr::Str(value)) if value.get().trim().is_empty() => AltState::Empty,
+        Some(_) => AltState::Present,
     }
-    if args[value_start..].starts_with('"') {
-        return match parse_string_literal(args, value_start) {
-            Some((value, _)) if value.trim().is_empty() => AltState::Empty,
-            Some(_) => AltState::Present,
-            None => AltState::Missing,
-        };
-    }
-    AltState::Present
 }
 
 fn validate_local_image(root: &Path, image: &ImageOccurrence) -> Option<String> {
@@ -248,7 +216,7 @@ fn check_page_routes(root: &Path, sources: &[QualitySource]) -> RouteSummary {
     let mut routes = 0usize;
 
     for source in sources {
-        for route in extract_page_routes(root, &source.path, &source.masked) {
+        for route in extract_page_routes(root, &source.path, &source.text) {
             routes += 1;
             if !is_safe_output_route(route_value_for_safety(&route)) {
                 problems.push(format!(
@@ -295,62 +263,45 @@ fn check_page_routes(root: &Path, sources: &[QualitySource]) -> RouteSummary {
 }
 
 fn extract_page_routes(root: &Path, source_path: &Path, source: &str) -> Vec<PageRoute> {
-    let mut out = Vec::new();
-    let mut offset = 0usize;
-    while let Some(relative) = source[offset..].find("#metadata") {
-        let start = offset + relative;
-        let after_name = start + "#metadata".len();
-        if source[after_name..]
-            .chars()
-            .next()
-            .is_some_and(is_identifier_char)
-        {
-            offset = after_name;
-            continue;
-        }
-        let open = skip_ws(source, after_name);
-        if !source[open..].starts_with('(') {
-            offset = after_name;
-            continue;
-        }
-        let Some(close) = find_matching_delimiter(source, open, '(', ')') else {
-            offset = open + 1;
-            continue;
+    let mut routes = Vec::new();
+    text_calls(source, "metadata", |node, args| {
+        let label = node.next_sibling();
+        let label = label.as_ref().and_then(|node| node.cast::<ast::Label>());
+        let Some(ast::Arg::Pos(ast::Expr::Dict(page))) = args.items().next() else {
+            return;
         };
-        let label_start = skip_ws(source, close + 1);
-        if !source[label_start..].starts_with("<website-metadata>") {
-            offset = close + 1;
-            continue;
+        if label.is_none_or(|label| label.get() != "website-metadata") {
+            return;
         }
-        let args = &source[open + 1..close];
-        let line = line_number(source, start);
-        if let Some(url) = named_string_argument(args, "url") {
-            out.push(PageRoute {
-                source: source_path.to_path_buf(),
-                line,
-                key: "url",
-                href: output_href_with_extension(&url, "html"),
-                value: url,
-            });
-        } else if let Some(slug) = named_string_argument(args, "slug") {
-            let rel_parent = source_path
-                .strip_prefix(root)
-                .unwrap_or(source_path)
-                .parent()
-                .unwrap_or_else(|| Path::new(""));
-            let mut href = rel_parent.join(&slug);
+        let entry = |name: &str| {
+            page.items().find_map(|item| match item {
+                ast::DictItem::Named(named) if named.name().get() == name => match named.expr() {
+                    ast::Expr::Str(value) => Some(value.get().to_string()),
+                    _ => None,
+                },
+                _ => None,
+            })
+        };
+        let (key, value, href) = if let Some(url) = entry("url") {
+            let href = output_href_with_extension(&url, "html");
+            ("url", url, href)
+        } else if let Some(slug) = entry("slug") {
+            let page = source_path.strip_prefix(root).unwrap_or(source_path);
+            let mut href = page.with_file_name(&slug);
             href.set_extension("html");
-            out.push(PageRoute {
-                source: source_path.to_path_buf(),
-                line,
-                key: "slug",
-                href: slash_path(&href),
-                value: slug,
-            });
-        }
-        offset = label_start + "<website-metadata>".len();
-    }
-    out
+            ("slug", slug, slash_path(&href))
+        } else {
+            return;
+        };
+        routes.push(PageRoute {
+            source: source_path.to_path_buf(),
+            line: line_number(source, node.offset()),
+            key,
+            value,
+            href,
+        });
+    });
+    routes
 }
 
 fn route_value_for_safety(route: &PageRoute) -> &str {
@@ -363,35 +314,6 @@ fn route_value_for_safety(route: &PageRoute) -> &str {
     } else {
         route.value.as_str()
     }
-}
-
-fn named_string_argument(args: &str, name: &str) -> Option<String> {
-    let value_start = named_argument_value_start(args, name)?;
-    if !args[value_start..].starts_with('"') {
-        return None;
-    }
-    parse_string_literal(args, value_start).map(|(value, _)| value)
-}
-
-fn named_argument_value_start(args: &str, name: &str) -> Option<usize> {
-    let mut offset = 0usize;
-    while let Some(relative) = args[offset..].find(name) {
-        let start = offset + relative;
-        let after_name = start + name.len();
-        if is_left_identifier_boundary(args, start)
-            && !args[after_name..]
-                .chars()
-                .next()
-                .is_some_and(is_identifier_char)
-        {
-            let colon = skip_ws(args, after_name);
-            if args[colon..].starts_with(':') {
-                return Some(skip_ws(args, colon + 1));
-            }
-        }
-        offset = after_name;
-    }
-    None
 }
 
 fn is_safe_output_route(value: &str) -> bool {

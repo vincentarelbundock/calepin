@@ -1,4 +1,4 @@
-#import "../core/target.typ": _is-html, _is-query
+#import "../core/target.typ": _by-target, _is-query
 
 // Paged colors mirror the public CSS tokens in
 // themes/shared/css/20_theme.css (--calepin-callout-*-color).
@@ -36,8 +36,8 @@
     return body
   }
 
-  if _is-html() {
-    return html.elem(
+  _by-target(web => if web {
+    html.elem(
       "div",
       attrs: (class: "calepin-callout calepin-callout-" + config.kind),
     )[
@@ -46,25 +46,25 @@
       }
       #html.elem("div", attrs: (class: "calepin-callout-body"))[#body]
     ]
-  }
-
-  block(
-    width: 100%,
-    breakable: true,
-    inset: (x: 0.9em, y: 0.75em),
-    radius: 4pt,
-    stroke: (
-      left: 3pt + config.color,
-      rest: 0.5pt + config.color.lighten(65%),
-    ),
-    fill: config.color.lighten(90%),
-  )[
-    #if callout-title != none {
-      [
-        #text(fill: config.color, weight: "bold")[#callout-title]
-        #v(0.35em)
-      ]
-    }
-    #body
-  ]
+  } else {
+    block(
+      width: 100%,
+      breakable: true,
+      inset: (x: 0.9em, y: 0.75em),
+      radius: 4pt,
+      stroke: (
+        left: 3pt + config.color,
+        rest: 0.5pt + config.color.lighten(65%),
+      ),
+      fill: config.color.lighten(90%),
+    )[
+      #if callout-title != none {
+        [
+          #text(fill: config.color, weight: "bold")[#callout-title]
+          #v(0.35em)
+        ]
+      }
+      #body
+    ]
+  })
 }

@@ -73,25 +73,20 @@
   }
 }
 
-#let _coalesce-auto(value, fallback) = {
-  if value == auto {
-    fallback
-  } else {
-    value
-  }
+// The document's defaults for the options of a chunk. `setup` keeps others too.
+// Typst remembers the result, so this loop does not run again for every chunk.
+#let _chunk-defaults(defaults) = {
+  for key in _base-options.keys() { ((key): defaults.at(key)) }
+  _call-extra-defaults
 }
 
 #let _resolve-options-for(args) = {
-  let defaults = _setup-defaults.get().at("default")
-  let out = (:)
-  for key in _base-options.keys() {
-    out.insert(key, _coalesce-auto(args.at(key), defaults.at(key)))
-  }
-  for key in _call-extra-defaults.keys() {
-    out.insert(key, args.at(key))
-  }
+  let out = _chunk-defaults(_setup-defaults.get().at("default"))
+  for (key, value) in args { if value != auto { out.insert(key, value) } }
   out
 }
 
 // Keep the engine argument for themes that import the historical helper.
 #let _resolve-options(engine, args) = _resolve-options-for(args)
+
+#let _fallback-warning() = _setup-defaults.get().at("default").at("fallback-warning", default: true)

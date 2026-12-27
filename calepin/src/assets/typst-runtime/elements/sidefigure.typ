@@ -1,4 +1,4 @@
-#import "../core/target.typ": _is-html, _is-query
+#import "../core/target.typ": _by-target, _is-query
 #import "margin.typ": _margin-impl
 
 // A figure placed in the margin. In paged output the placement defers to the
@@ -9,17 +9,18 @@
     return body
   }
 
-  if _is-html() {
-    return html.elem("figure", attrs: (class: "calepin-sidefigure"))[
+  _by-target(web => {
+    if not web {
+      return context {
+        let impl = _margin-impl.get()
+        (impl.figure)(body, caption: caption, side: side, alt: alt)
+      }
+    }
+    html.elem("figure", attrs: (class: "calepin-sidefigure"))[
       #body
       #if caption != none {
         html.elem("figcaption")[#caption]
       }
     ]
-  }
-
-  context {
-    let impl = _margin-impl.get()
-    (impl.figure)(body, caption: caption, side: side, alt: alt)
-  }
+  })
 }

@@ -1,5 +1,5 @@
 [workspace]
-members = ["calepin", "calepin-docs"]
+members = ["calepin", "calepin-docs", "calepin-reader"]
 resolver = "2"
 
 [profile.profiling]
@@ -43,3 +43,10 @@ github-attestations = true
 # ("The configuration 'macos-14-arm64-us-default' is not supported").
 [workspace.metadata.dist.github-custom-runners]
 aarch64-apple-darwin = "macos-15"
+
+[profile.reader]
+inherits = "release"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
